@@ -24,7 +24,9 @@ Models come from:
 from __future__ import annotations
 
 import argparse
+import collections
 import json
+import re
 import sys
 import time
 import traceback
@@ -112,6 +114,58 @@ def scene_records(mode: str, out: Path, only: list[str] | None) -> dict:
     return result
 
 
+TAN = re.compile(r"tan=(-?[0-9.]+)")
+T30, T45 = 0.577, 1.0  # |tan| of 30 deg and 45 deg
+
+
+def _tan(note: str) -> float:
+    m = TAN.search(note)
+    return abs(float(m.group(1))) if m else 0.0
+
+
+def combinations(recs: list[dict]) -> collections.Counter:
+    """Instances of the gene pairs behind past failures (docs/GENOME.md, C1-C18) in one model's records."""
+    by = collections.defaultdict(list)
+    for r in recs:
+        by[r["gene"]].append(r)
+    st_tan = collections.defaultdict(float)
+    for r in by["support_skew_excess"]:
+        st_tan[r["elements"][0]] = max(st_tan[r["elements"][0]], _tan(r["note"]))
+    road_tan = collections.defaultdict(float)
+    for r in by["deck_length_m"]:
+        road_tan[r["elements"][1]] = max(road_tan[r["elements"][1]], st_tan[r["elements"][0]])
+    def per(gene, key=0):
+        return {r["elements"][key]: r["value"] for r in by[gene]}
+    taper, radius, slope, length = per("deck_taper_rate"), per("deck_min_radius_m"), per("deck_cross_slope"), per("deck_length_m")
+    out = collections.Counter()
+    out["C1 support skew beyond the D-118 held bound (D-171)"] = sum(r["value"] > 0 for r in by["support_skew_excess"])
+    out["C2 skew>=45 deck end within 30 m of an open road end (D-167/D-171)"] = sum(_tan(r["note"]) >= T45 and "open" in r["note"] and r["value"] < 30 for r in by["deck_end_to_road_end_m"])
+    out["C3 skew>=30 deck end or abutment within 0.6 m of a lower pavement (D-166/D-170)"] = sum(_tan(r["note"]) >= T30 and r["value"] < 0.6 for r in by["deck_end_to_crossed_pavement_m"] + by["abutment_to_crossed_pavement_m"])
+    out["C4 skew>=30 deck with taper > 1:15"] = sum(st_tan[s] >= T30 and v > 1 / 15 for s, v in taper.items())
+    out["C5 skew>=30 deck with radius < 100 m"] = sum(st_tan[s] >= T30 and v < 100 for s, v in radius.items())
+    out["C6 skew>=30 deck with cross slope > 6%"] = sum(st_tan[s] >= T30 and v > 0.06 for s, v in slope.items())
+    out["C7 skew>=30 deck end within 5 m of a junction area (D-073/D-173)"] = sum(_tan_end(r, by) >= T30 and r["value"] < 5 for r in by["deck_end_to_junction_m"])
+    out["C8 junction intervals on one road under 10 m apart or overlapping (D-172)"] = sum(r["value"] < 10 for r in by["junction_spacing_m"])
+    out["C9 unlinked one-way pavements overlapping (gap < 0, D-165)"] = sum(r["value"] < 0 for r in by["parallel_oneway_gap_m"])
+    out["C10 twins > 1 m apart in height and < 20 m apart"] = sum(1 for r in by["twin_dz_m"] if r["value"] > 1 and any(t["elements"] == r["elements"] and t["value"] < 20 for t in by["twin_separation_m"]))
+    out["C11 skew>=30 structure with a pier under 1 m above ground (D-169)"] = sum(st_tan[r["elements"][0]] >= T30 and r["value"] < 1 for r in by["pier_ground_gap_m"])
+    out["C12 fill gentler than 1:6 on a road carrying a skew>=30 deck (D-156)"] = sum(r["value"] > 6 and road_tan[r["elements"][1]] >= T30 for r in by["side_slope_ratio"])
+    out["C13 crossing skew > 45 deg at a point with 3+ levels"] = sum(r["value"] > 45 and any(l["elements"] == r["elements"] and l["value"] >= 3 for l in by["levels_at_point"]) for r in by["crossing_skew_deg"])
+    out["C14 deck over 300 m with radius < 200 m"] = sum(length[s] > 300 and radius.get(s, 1e9) < 200 for s in length)
+    out["C15 crossing skew > 60 deg (D-106 cap)"] = sum(r["value"] > 60 for r in by["crossing_skew_deg"])
+    out["C16 ramp on the 20 m curvature cap (D-064)"] = sum(r["value"] <= 20.5 for r in by["ramp_min_radius_m"])
+    out["C17 skew>=30 deck with relief > 5 m under it"] = sum(st_tan[r["elements"][0]] >= T30 and r["value"] > 5 for r in by["relief_under_structure_m"])
+    out["C18 vertical clearance below 4.27 m"] = sum(r["value"] < 4.267 for r in by["vertical_clearance_m"])
+    return out
+
+
+def _tan_end(r: dict, by: dict) -> float:
+    for e in by["deck_end_to_road_end_m"]:
+        if e["elements"][0] == r["elements"][0] and e["note"].split()[0] == r["note"].split()[0]:
+            return _tan(e["note"])
+    return 0.0
+
+
 def _fmt(v: float | None) -> str:
     if v is None:
         return ""
@@ -149,6 +203,21 @@ def summary(doc: dict) -> str:
         out_n = sum(1 for v, _ in real if (gene.low is not None and v < gene.low) or (gene.high is not None and v > gene.high))
         row.append(str(out_n))
         lines.append("| " + " | ".join(row) + " |")
+    lines += ["", "## Gene pairs behind past failures (instances, models)", "", "| combination | real | truth | built |", "|---|---|---|---|"]
+    table: dict = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0]))
+    names: list[str] = []
+    for entry in doc["models"].values():
+        if "records" not in entry:
+            continue
+        for name, n in combinations(entry["records"]).items():
+            if name not in names:
+                names.append(name)
+            if n:
+                cell = table[name][entry["kind"]]
+                cell[0] += n
+                cell[1] += 1
+    for name in names:
+        lines.append(f"| {name} | " + " | ".join(f"{table[name][k][0]} ({table[name][k][1]})" for k in ("site", "scene-truth", "scene-built")) + " |")
     errors = [(label, e["error"]) for label, e in doc["models"].items() if "error" in e]
     if errors:
         lines += ["", "## Models that did not build", ""] + [f"- `{label}`: {err}" for label, err in errors]
