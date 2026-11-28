@@ -83,6 +83,7 @@ from roader.structures import (
     infer_structure,
     open_ends,
     parapet_fill,
+    spui_decks,
     twin_joints,
 )
 from roader.structures.held_skew import CAP_MIN, capped, held_skew
@@ -235,6 +236,7 @@ def run_pipeline(
         # A parent and its linked child share their taper boundary, off their decks (FR-XS-1, D-104).
         out.extend(bound_tapers(fits, junctions, _decks(structures)))
         out.extend(twin_joints(structures, roads, crossings, links))
+        out.extend(spui_decks(structures, roads, crossings))
         out.extend(open_ends(structures, roads, links))
         out.extend(classify_medians(fits, ev))
 

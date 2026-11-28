@@ -259,6 +259,49 @@ def test_fr_oc_3_pier_with_ground_within_a_metre_of_its_cap_becomes_a_wall_pier(
     assert WALL_PIER_M == 1.0
 
 
+def test_fr_cr_3_spui_decks_overlapping_a_street_deck_become_one_deck(monkeypatch):
+    """D-168 (Henderson): a street deck and a ramp deck over the same freeway overlap at one level;
+    the street's deck carries both, the ramp rides it, and only the street's abutments remain."""
+    import tests.pipeline.twin_scene as scene
+    from roader.structures.shared import spui_decks
+
+    monkeypatch.setattr(scene, "CENTRE_GAP", 6.0)
+    model = scene.twin_model(converge=0.05)
+    street, ramp_st = model.structures
+    model.road(street.carried_road).road_class = "primary"
+    roads = {r.id: r for r in model.roads}
+    twin_joints(model.structures, roads, model.crossings)
+    ramp_road = model.road(ramp_st.carried_road)
+    flags = spui_decks(model.structures, roads, model.crossings)
+    assert [st.id for st in model.structures] == [street.id]
+    assert [sh.road_id for sh in street.shared] == [ramp_road.id]
+    assert all(c.structure_id == street.id for c in model.crossings if c.upper_road == ramp_road.id)
+    assert sum(sp.kind == "abutment" for sp in street.supports) == 2
+    assert [f.element_id for f in flags if f.code == "FR-CR-3:spui_deck"] == [street.id]
+    meshes = generate(model)
+    deck = _plan(_deck(meshes, street)).buffer(0.05)
+    span = street.shared[0]
+    for s in np.linspace(span.s_start, span.s_end, 7):
+        for u in (ramp_road.cross_section.width_left(s), -ramp_road.cross_section.width_right(s)):
+            assert deck.contains(shapely.Point(ramp_road.alignment.offset_point(float(s), u)))
+    parts = {street.id} | {sp.id for sp in street.supports}
+    result = check_solids([m for m in meshes if m.element_id in parts])
+    assert not [v for v in result.violations if v.req != "val3dity"], [v.message for v in result.violations][:3]
+    assert check_voids(model, meshes).passed
+
+
+def test_fr_cr_3_converging_motorway_decks_are_not_a_spui(monkeypatch):
+    import tests.pipeline.twin_scene as scene
+    from roader.structures.shared import spui_decks
+
+    monkeypatch.setattr(scene, "CENTRE_GAP", 6.0)
+    model = scene.twin_model(converge=0.05)
+    roads = {r.id: r for r in model.roads}
+    twin_joints(model.structures, roads, model.crossings)
+    assert spui_decks(model.structures, roads, model.crossings) == []
+    assert len(model.structures) == 2
+
+
 def test_fr_cr_3_deck_overhang_per_station_round_trips():
     """D-134: DeckSpec carries a per-station overhang per side; the scalar stays the fallback."""
     from roader.model.geometry import Knot, Piecewise

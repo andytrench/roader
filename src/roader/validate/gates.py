@@ -197,7 +197,8 @@ def check_voids(
         if not c.structure_id or c.structure_id in skip_structures:
             continue
         st = model.structure(c.structure_id)
-        upper, lower = model.road(c.upper_road), model.road(c.lower_road)
+        # The deck's own road: a road riding another's deck (FR-CR-3, D-168) is carried by that deck.
+        upper, lower = model.road(st.carried_road), model.road(c.lower_road)
         xy, z_low = _lower_samples(c, st, upper, lower, step_m, lateral_step_m)
         proj = Projector(upper.alignment)
         su, uu = proj.project(xy)

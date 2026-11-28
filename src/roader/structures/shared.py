@@ -41,6 +41,9 @@ TWIN_PARALLEL = math.cos(math.radians(35.0))
 TWIN_REACH_M = 40.0
 JOINT_GAP_M = 0.02  # open longitudinal joint between twin decks; touching decks from two road grids cannot conform
 TWIN_MAX_OVERLAP_M = 4.0  # fitted twin pavements overlap by a fit error at most; more is two roads converging
+SPUI_MIN_OVERLAP_M2 = 1.0  # decks overlapping by more than this in plan at one level are one SPUI deck (D-168)
+SPUI_MAX_DZ_M = 1.0
+MOTORWAY_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link"}
 TWIN_EDGE_KEEP_M = 1.0  # a trimmed deck edge stays this far outside its road's reference line
 CLEAR_STEP_M = 0.5
 CLEAR_TOL_M = 1e-3
@@ -443,3 +446,103 @@ def _outside_deck(st: Structure, parent: Road, child: Road, a: float, b: float) 
         right = parent.cross_section.width_right(ps) + st.deck.overhang_at("right", ps)
         worst = max(worst, pu - left, -right - pu)
     return worst
+
+
+def _plan(road: Road, st: Structure, step: float = 1.0):
+    """Deck plan as built (pavement plus the per-station overhang), without the skewed end rows."""
+    import shapely
+
+    xs = road.cross_section
+    ss = np.append(np.arange(st.s_start, st.s_end, step), st.s_end)
+    left = [road.alignment.offset_point(float(s), xs.width_left(float(s)) + st.deck.overhang_at("left", float(s))) for s in ss]
+    right = [road.alignment.offset_point(float(s), -xs.width_right(float(s)) - st.deck.overhang_at("right", float(s))) for s in ss]
+    poly = shapely.Polygon(left + right[::-1])
+    return poly if poly.is_valid else shapely.make_valid(poly)
+
+
+def spui_decks(structures: list[Structure], roads: dict[str, Road], crossings: list[Crossing]) -> list[Flag]:
+    """D-168: decks still overlapping at one level over a common lower road, one of them carrying a
+    street (a SPUI), become one deck: the street's. It is lengthened and widened station by station
+    (D-134) over the others, which ride it as shared spans; their own decks and abutments go.
+
+    Twin joints run first, so overlapping freeway and ramp decks only (D-105, D-134) are left alone.
+    """
+    boxes = {st.id: _box(roads[st.carried_road], st) for st in structures if st.carried_road in roads}
+    plans = {st.id: _plan(roads[st.carried_road], st) for st in structures if st.id in boxes}
+    parent = {st.id: st.id for st in structures}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            x = parent[x]
+        return x
+
+    ordered = sorted((st for st in structures if st.id in boxes), key=lambda st: st.id)
+    for i, a in enumerate(ordered):
+        for b in ordered[i + 1 :]:
+            if a.carried_road == b.carried_road or not set(a.crossed_roads) & set(b.crossed_roads) or _apart(boxes[a.id], boxes[b.id], 0.0):
+                continue
+            inter = plans[a.id].intersection(plans[b.id])
+            if inter.area < SPUI_MIN_OVERLAP_M2:
+                continue
+            p = inter.representative_point()
+            ra, rb = roads[a.carried_road], roads[b.carried_road]
+            za = ra.surface_z(*_proj1(ra, (p.x, p.y)))
+            zb = rb.surface_z(*_proj1(rb, (p.x, p.y)))
+            if abs(za - zb) <= SPUI_MAX_DZ_M:
+                parent[find(a.id)] = find(b.id)
+    clusters: dict[str, list[Structure]] = {}
+    for st in ordered:
+        clusters.setdefault(find(st.id), []).append(st)
+    flags: list[Flag] = []
+    for members in clusters.values():
+        streets = [st for st in members if roads[st.carried_road].road_class not in MOTORWAY_CLASSES]
+        if len(members) < 2 or not streets:
+            continue
+        host = max(streets, key=lambda st: (plans[st.id].area, st.id))
+        riders = [st for st in members if st is not host]
+        _cover(host, roads[host.carried_road], [(roads[r.carried_road], r) for r in riders])
+        for r in riders:
+            road = roads[r.carried_road]
+            host.shared.append(SharedSpan(road.id, r.s_start, r.s_end))
+            road.cross_section.barriers = _clip_barriers(road.cross_section.barriers, r.s_start, r.s_end)
+            for c in crossings:
+                if c.structure_id == r.id:
+                    c.structure_id = host.id
+            structures.remove(r)
+        host.shared.sort(key=lambda x: (x.road_id, x.s_start))
+        host.crossed_roads = sorted(set(host.crossed_roads).union(*(r.crossed_roads for r in riders)))
+        flags.append(Flag("FR-CR-3:spui_deck", host.id, "FR-CR-3", f"one deck for the SPUI crossing: {', '.join(r.id for r in riders)} ride it; their abutments left out"))
+    return flags
+
+
+def _cover(host: Structure, road: Road, riders: list[tuple[Road, Structure]]) -> None:
+    """Lengthen ``host`` and widen its overhang per station (D-134) over the riders' decks."""
+    pts = []
+    for rroad, r in riders:
+        poly = _plan(rroad, r)
+        for g in getattr(poly, "geoms", [poly]):
+            pts.extend(g.exterior.coords)
+    s, u = _proj(road, pts)
+    s, u = np.asarray(s, dtype=float), np.asarray(u, dtype=float)
+    reach = float(np.abs(u).max())  # a skewed end row covers its far corner only this much further along
+    ta, tb = abs(_end_slope(host, host.s_start)), abs(_end_slope(host, host.s_end))
+    lo = max(min(host.s_start, float(s.min()) - ta * reach), 0.0)
+    hi = min(max(host.s_end, float(s.max()) + tb * reach), road.length)
+    for sp in host.supports:
+        if sp.kind == "abutment":
+            sp.station = lo if abs(sp.station - host.s_start) <= abs(sp.station - host.s_end) else hi
+    stations = np.append(np.arange(lo, hi, TWIN_STEP_M), hi)
+    xs = road.cross_section
+    for side, sign, width in (("left", 1.0, xs.width_left), ("right", -1.0, xs.width_right)):
+        values = []
+        for st_ in stations:
+            near = np.abs(s - st_) <= 2.0 * TWIN_STEP_M  # linear between knots, so each covers its neighbours' points too
+            need = max((float(v) * sign - width(float(st_)) for v in u[near]), default=-math.inf)
+            values.append((float(st_), max(host.deck.overhang_at(side, float(st_)), need)))
+        knots = [Knot(a, v, host.deck.prov) for a, v in values]
+        profile = Piecewise(knots)
+        if side == "left":
+            host.deck.overhang_left_at = profile
+        else:
+            host.deck.overhang_right_at = profile
+    host.s_start, host.s_end = lo, hi

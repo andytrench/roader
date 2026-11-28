@@ -11,6 +11,7 @@ Public API:
     twin_joints(structures, roads, crossings, links) -> list[Flag]
     attach_shared(structures, shares, roads, barriers, crossings) -> list[Flag]
     open_ends(structures, roads, links) -> list[Flag]
+    spui_decks(structures, roads, crossings) -> list[Flag]
 """
 
 from roader.structures.infer import (
@@ -19,6 +20,6 @@ from roader.structures.infer import (
     open_ends,
     parapet_fill,
 )
-from roader.structures.shared import attach_shared, twin_joints
+from roader.structures.shared import attach_shared, spui_decks, twin_joints
 
-__all__ = ["StructureResult", "attach_shared", "infer_structure", "open_ends", "parapet_fill", "twin_joints"]
+__all__ = ["StructureResult", "attach_shared", "infer_structure", "open_ends", "parapet_fill", "spui_decks", "twin_joints"]
