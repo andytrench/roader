@@ -259,6 +259,21 @@ def test_fr_oc_3_pier_with_ground_within_a_metre_of_its_cap_becomes_a_wall_pier(
     assert WALL_PIER_M == 1.0
 
 
+def test_fr_oc_3_ground_under_a_wall_pier_stays_below_its_lowest_soffit():
+    """Seattle: ground held under the centre line's soffit rose into a cross-sloped deck at its edge (D-169)."""
+    from roader.complete.terrain import LOWER_MARGIN_M, cap_lines, wall_ground_limit
+
+    model = twin_model()
+    st = model.structures[0]
+    road = model.road(st.carried_road)
+    pier = next(sp for sp in st.supports if sp.kind == "pier")
+    limit = wall_ground_limit(road, st, pier)
+    ss, uu = cap_lines(road, st, pier)
+    lowest = min(road.surface_z(float(a), float(b)) for a, b in zip(ss, uu, strict=True)) - st.deck.depth_m
+    assert limit == pytest.approx(lowest - LOWER_MARGIN_M)
+    assert limit < road.profile.z(pier.station) - st.deck.depth_m - LOWER_MARGIN_M
+
+
 def test_fr_cr_3_spui_decks_overlapping_a_street_deck_become_one_deck(monkeypatch):
     """D-168 (Henderson): a street deck and a ramp deck over the same freeway overlap at one level;
     the street's deck carries both, the ramp rides it, and only the street's abutments remain."""

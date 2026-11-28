@@ -210,11 +210,10 @@ def complete_terrain(points: PointSet, model: RoadModel, rules: RuleBook, cell: 
         soffit = np.array([road.profile.z(float(a)) for a in sc]) - st.deck.depth_m
         limit = soffit - cap_d - CAP_CLEARANCE_M
         # Ground under a wall pier is not dug (D-169): it only stays below the soffit.
-        walls = np.zeros(len(idx), dtype=bool)
         for sp in st.supports:
             if sp.kind == "pier" and sp.n_columns == 0:
-                walls |= _under_support(sp, s[idx], u[idx], 0.5 * sp.cap_width_m + 0.5 * cell)
-        limit = np.where(walls, soffit - LOWER_MARGIN_M, limit)
+                wall = _under_support(sp, s[idx], u[idx], 0.5 * sp.cap_width_m + 0.5 * cell)
+                limit = np.where(wall, np.minimum(np.where(wall, wall_ground_limit(road, st, sp), np.inf), soffit - LOWER_MARGIN_M), limit)
         low = z[idx] > limit
         z[idx[low]] = limit[low]
         code[idx[low]] = LOWERED
@@ -262,6 +261,11 @@ def _nearest(ground: Grid, z: np.ndarray, xy: np.ndarray) -> np.ndarray:
     i = np.clip(np.rint((xy[:, 0] - ground.x0) / ground.cell), 0, ground.nx - 1).astype(np.int64)
     j = np.clip(np.rint((xy[:, 1] - ground.y0) / ground.cell), 0, ground.ny - 1).astype(np.int64)
     return z[j * ground.nx + i]
+
+
+def wall_ground_limit(road, st, sp) -> float:
+    """Ground under a wall pier stays this low: below the lowest soffit on its line (D-169)."""
+    return cap_bottom(road, st, sp) + sp.cap_depth_m - LOWER_MARGIN_M
 
 
 def mark_wall_piers(model: RoadModel, ground_at) -> None:
