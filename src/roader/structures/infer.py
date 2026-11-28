@@ -154,31 +154,6 @@ def clearance_limited_depth(depth: float, below: list[tuple[float, float]], floo
     return lim, f"FR-ST-5:depth_limited_by_clearance:{dz:.2f}m_below"
 
 
-def support_skews(stations: list[float], crossed: list[tuple[float, tuple[float, float]]]) -> list[tuple[float, list[str]]]:
-    """FR-ST-4: each support takes the skew of what it crosses, capped as in ``support_skew``.
-
-    ``stations``: abutment, piers..., abutment; ``crossed``: (skew, clear-zone stations)
-    of each crossed road. A pier takes the skew of the nearest crossed road; an abutment
-    that of a crossed road its end span passes over, else its neighbouring pier's (D-025:
-    deck ends follow the nearest support), else it is square.
-    """
-    out: list[tuple[float, list[str]] | None] = []
-    last = len(stations) - 1
-    for n, s in enumerate(stations):
-        near = sorted((max(z0 - s, s - z1, 0.0), skew, (z0, z1)) for skew, (z0, z1) in crossed)
-        if n in (0, last) and last > 0:
-            lo, hi = sorted((s, stations[1 if n == 0 else last - 1]))
-            near = [d for d in near if d[2][0] < hi and d[2][1] > lo]
-            if not near:
-                out.append(None)
-                continue
-        out.append(support_skew([near[0][1]]) if near else (0.0, []))
-    for n, nb in ((0, 1), (last, last - 1)):
-        if out[n] is None:
-            out[n] = out[nb] if 0 < nb < last and out[nb] is not None else (0.0, [])
-    return [v if v is not None else (0.0, []) for v in out]
-
-
 def _profile_z(profile, s: np.ndarray) -> np.ndarray:
     """``Profile.z`` for many stations, the end grades continued beyond either end."""
     s = np.asarray(s, dtype=np.float64)
@@ -613,10 +588,8 @@ def infer_structure(
     deck_width = float(
         road.cross_section.width_left((extent.s_start + extent.s_end) / 2) + road.cross_section.width_right((extent.s_start + extent.s_end) / 2) + 2 * overhang
     )
-    skews = [(skew, skew_flags_all)] * len(stations)
     supports = []
     for n, s in enumerate(stations):
-        sk, skew_flags = skews[n]
         kind = "abutment" if n in (0, len(stations) - 1) else "pier"
         probe = s + (GROUND_INSIDE_M if n == 0 else -GROUND_INSIDE_M if kind == "abutment" else 0.0)
         ground = _ground(drop, road, probe)
@@ -626,7 +599,7 @@ def infer_structure(
             flags.append(Flag("FR-OC-3:ground_by_neighbour", sid, "FR-OC-3", f"no ground returns beside the deck at s={s:.1f}; footing from the lower road"))
         label = f"a{1 if n == 0 else 2}" if kind == "abutment" else f"p{n}"
         layout = "FR-ST-3:in_clear_zone" if s in in_zone else "FR-ST-3:even_spacing" if s in even else "FR-ST-3:layout_rule"
-        prov = Provenance(Source.RULE, cap_prov.confidence, rule_id=foot_prov.rule_id if kind == "abutment" else col_prov.rule_id, flags=[layout if kind == "pier" else "FR-ST-3:measured_end", *skew_flags])
+        prov = Provenance(Source.RULE, cap_prov.confidence, rule_id=foot_prov.rule_id if kind == "abutment" else col_prov.rule_id, flags=[layout if kind == "pier" else "FR-ST-3:measured_end", *skew_flags_all])
         if kind == "pier" and s in observed:
             # Located from returns; columns, cap and footing are still sized by rule (FR-ST-5).
             p, moved = observed[s]
@@ -664,7 +637,7 @@ def infer_structure(
         st_prov.flags.append(f"FR-VC-4:sheet_break {extent.geom[0]:.1f}-{extent.geom[1]:.1f}; class17 {extent.class17[0]:.1f}-{extent.class17[1]:.1f}")
     if review:
         flags.append(Flag("FR-ST-6:review", sid, "FR-ST-6", f"max span {max_span:.0f} m at or above the review threshold"))
-    capped_from = sorted({f.split('_from_')[1] for _sk, fl in skews for f in fl})
+    capped_from = sorted({f.split('_from_')[1] for f in skew_flags_all})
     if capped_from:
         flags.append(Flag("FR-ST-4:skew_capped", sid, "FR-ST-4", f"crossing skew {', '.join(capped_from)} capped at {math.degrees(MAX_SUPPORT_SKEW_RAD):.0f} deg for the supports over it"))
     structure = Structure(
