@@ -41,6 +41,7 @@ NONE_REACH_M = 1.0  # beyond the pavement edge on sides without a fill
 LOWER_REACH_CELLS = 3.0  # interpolated nodes this many cells beyond a pavement are lowered below its underside
 LOWER_MARGIN_M = 0.1  # terrain below a slab underside or cap bottom by at least this
 CAP_CLEARANCE_M = 0.3
+WALL_PIER_M = 1.0  # a pier cap this close to the ground under it stands on a wall, not columns (D-169)
 FOOTING_MARGIN_M = 0.05
 SKEW_FAN = 5
 
@@ -195,6 +196,7 @@ def complete_terrain(points: PointSet, model: RoadModel, rules: RuleBook, cell: 
         low = z[idx] > limit
         z[idx[low]] = limit[low]
         code[idx[low]] = LOWERED
+    mark_wall_piers(model, lambda xy: _nearest(ground, z, xy))
     cap_d = max((sp.cap_depth_m for st in model.structures for sp in st.supports), default=0.0)
     for st in model.structures:
         road = model.road(st.carried_road)
@@ -207,18 +209,21 @@ def complete_terrain(points: PointSet, model: RoadModel, rules: RuleBook, cell: 
         sc = np.clip(s[idx], st.s_start, st.s_end)
         soffit = np.array([road.profile.z(float(a)) for a in sc]) - st.deck.depth_m
         limit = soffit - cap_d - CAP_CLEARANCE_M
+        # Ground under a wall pier is not dug (D-169): it only stays below the soffit.
+        walls = np.zeros(len(idx), dtype=bool)
+        for sp in st.supports:
+            if sp.kind == "pier" and sp.n_columns == 0:
+                walls |= _under_support(sp, s[idx], u[idx], 0.5 * sp.cap_width_m + 0.5 * cell)
+        limit = np.where(walls, soffit - LOWER_MARGIN_M, limit)
         low = z[idx] > limit
         z[idx[low]] = limit[low]
         code[idx[low]] = LOWERED
         # Each cap is level at its lowest soffit, which a superelevated or skewed deck takes
         # below the centre line's: hold the ground under it below that level.
         for sp in st.supports:
-            if sp.kind != "pier":
+            if sp.kind != "pier" or sp.n_columns == 0:
                 continue
-            t = math.tan(sp.skew_rad)
-            h = 0.5 * sp.cap_width_m + 1.5 * cell
-            ds = s - sp.station
-            under = (ds >= min(0.0, t) * u - h) & (ds <= max(0.0, t) * u + h) & (u <= _pw(xs.width_left, s) + pad) & (u >= -_pw(xs.width_right, s) - pad)
+            under = _under_support(sp, s, u, 0.5 * sp.cap_width_m + 1.5 * cell) & (u <= _pw(xs.width_left, s) + pad) & (u >= -_pw(xs.width_right, s) - pad)
             idx = np.flatnonzero(under)
             limit = cap_bottom(road, st, sp) - CAP_CLEARANCE_M
             low = idx[z[idx] > limit]
@@ -243,6 +248,37 @@ def complete_terrain(points: PointSet, model: RoadModel, rules: RuleBook, cell: 
         prov,
         [int(c) for c in code],
     )
+
+
+def _under_support(sp, s: np.ndarray, u: np.ndarray, h: float) -> np.ndarray:
+    """Nodes within ``h`` along the road of a support's skewed line, over every slope the solids may draw."""
+    t = math.tan(sp.skew_rad)
+    ds = s - sp.station
+    return (ds >= min(0.0, t) * u - h) & (ds <= max(0.0, t) * u + h)
+
+
+def _nearest(ground: Grid, z: np.ndarray, xy: np.ndarray) -> np.ndarray:
+    """Grid height at the node nearest each point."""
+    i = np.clip(np.rint((xy[:, 0] - ground.x0) / ground.cell), 0, ground.nx - 1).astype(np.int64)
+    j = np.clip(np.rint((xy[:, 1] - ground.y0) / ground.cell), 0, ground.ny - 1).astype(np.int64)
+    return z[j * ground.nx + i]
+
+
+def mark_wall_piers(model: RoadModel, ground_at) -> None:
+    """D-169: a pier whose cap bottom is within WALL_PIER_M of the ground under its cap is a wall pier on
+    the ground: no columns, flagged ``FR-ST-3:wall_pier``. ``ground_at``: (n, 2) plan points to heights."""
+    for st in model.structures:
+        road = model.road(st.carried_road)
+        for sp in st.supports:
+            if sp.kind != "pier" or sp.n_columns == 0:
+                continue
+            ss, uu = cap_lines(road, st, sp)
+            xy = np.array([road.alignment.offset_point(float(a), float(b)) for a, b in zip(ss, uu, strict=True)])
+            ground = np.asarray(ground_at(xy), dtype=float)
+            ground = ground[np.isfinite(ground)]
+            if ground.size and cap_bottom(road, st, sp) - float(ground.max()) < WALL_PIER_M:
+                sp.n_columns = 0
+                sp.prov.flags.append("FR-ST-3:wall_pier")
 
 
 def deck_nodes(road, st, s: np.ndarray, u: np.ndarray, pad: float, margin: float) -> np.ndarray:

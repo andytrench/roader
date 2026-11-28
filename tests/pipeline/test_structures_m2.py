@@ -226,6 +226,39 @@ def test_fr_oc_3_ground_under_a_skewed_deck_end_is_lowered():
     assert deck_nodes(road, st, before, u, pad=1.0, margin=0.0).all()
 
 
+def test_fr_st_3_wall_pier_is_one_block_from_footing_to_soffit():
+    """D-169: a pier without columns is a wall pier on the ground (Seattle stub columns)."""
+    model = twin_model()
+    pier = next(sp for sp in model.structures[0].supports if sp.kind == "pier")
+    pier.n_columns = 0
+    meshes = generate(model)
+    mine = [m for m in meshes if m.element_id == pier.id]
+    assert [m.part for m in mine] == ["pier_wall"]
+    wall = mine[0]
+    assert wall.closed
+    assert wall.vertices[:, 2].min() == pytest.approx(pier.footing_z, abs=1e-6)
+    result = check_solids([m for m in meshes if m.element_id in {model.structures[0].id, pier.id}])
+    assert not [v for v in result.violations if v.req != "val3dity"], [v.message for v in result.violations][:3]
+
+
+def test_fr_oc_3_pier_with_ground_within_a_metre_of_its_cap_becomes_a_wall_pier():
+    """D-169: ground within WALL_PIER_M of the cap bottom: no columns, flagged; ground 3 m below: columns kept."""
+    import dataclasses
+
+    from roader.complete.terrain import WALL_PIER_M, cap_bottom, mark_wall_piers
+
+    for drop, wall in ((0.5, True), (3.0, False)):
+        model = twin_model()
+        st = model.structures[0]
+        pier = next(sp for sp in st.supports if sp.kind == "pier")
+        pier.prov = dataclasses.replace(pier.prov, flags=[])  # the scene shares one provenance object
+        cb = cap_bottom(model.road(st.carried_road), st, pier)
+        mark_wall_piers(model, lambda xy, cb=cb, drop=drop: np.full(len(xy), cb - drop))
+        assert (pier.n_columns == 0) is wall
+        assert ("FR-ST-3:wall_pier" in pier.prov.flags) is wall
+    assert WALL_PIER_M == 1.0
+
+
 def test_fr_cr_3_deck_overhang_per_station_round_trips():
     """D-134: DeckSpec carries a per-station overhang per side; the scalar stays the fallback."""
     from roader.model.geometry import Knot, Piecewise

@@ -681,7 +681,17 @@ def _pier(
     keys: tuple[str, str],
     embed: float = 0.0,
 ) -> list[Body]:
-    """Pier cap block under the soffit plus n_columns octagonal columns, aligned with the skew (FR-ST-4)."""
+    """Pier cap block under the soffit plus n_columns octagonal columns, aligned with the skew (FR-ST-4).
+
+    A pier without columns is a wall pier on the ground (D-169): one block from its footing to the soffit.
+    """
+    if sp.n_columns == 0:
+        return [
+            Body(
+                f"{sp.id}:pier_wall", sp.id, "L5", "pier_wall", MAT_STRUCTURAL, sp.prov.source,
+                cells, _const_level(sp.footing_z), lambda p: soffit(p) + embed, inset_m=INSET_SUPPORT_M,
+            )
+        ]
     if sp.n_columns < 1 or sp.column_width_m <= 0.0 or sp.cap_depth_m <= 0.0:
         raise ValueError(f"pier {sp.id}: needs columns, column width and cap depth")
     cap_verts = sorted({p for cell in cells for p in cell.loop})
