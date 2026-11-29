@@ -122,14 +122,18 @@ def test_fr_xs_4_split_holds_to_the_road_end():
 
 
 def test_fr_xs_4_converging_twins_split_to_the_road_end():
-    """Twins converging at about half a degree: at a road end the twin's nearest point projects back past
-    that end, and the end is still capped (FR-XS-4, FR-SV-7)."""
+    """Ramps converging at 2.3 degrees, their overlap growing toward one end (Lorain rd_316010b4d499 and
+    rd_16c5e5bca5ba): at a road end the twin's nearest point projects back past that end, and the cap
+    keeps falling to the end, so the pavements stay disjoint there (FR-XS-4, FR-SV-7)."""
+    from types import SimpleNamespace
+
     from roader.fit.median import split_twin_medians
 
-    fits = _overlapping(9.0)
-    wb = fits[1].road
-    wb.alignment = scenes.alignment(300.0, 7.0, math.pi + 0.01, [("line", 600.0, 0.0, 0.0)])
-    fits[1].line = Polyline.from_alignment(wb.alignment)
+    fits = []
+    for fid, x0, y0, h0 in (("a", -100.0, -7.0, 0.0), ("b", 100.0, 7.0, math.pi + 0.04)):
+        r = scenes.road(fid, "ramp", "motorway_link", True, scenes.alignment(x0, y0, h0, [("line", 200.0, 0.0, 0.0)]),
+                        scenes.profile(scenes.MAIN_Z, 0.0, [(200.0, 0.0)]), scenes.section(9.0, 5.5, 0.02, 0.02))
+        fits.append(SimpleNamespace(road=r, line=Polyline.from_alignment(r.alignment), flags=[]))
     split_twin_medians(fits, np.zeros((0, 3)))
     for f, g in (fits, fits[::-1]):
         road, other = f.road, g.road

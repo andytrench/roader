@@ -436,7 +436,8 @@ def _caps(a, b, xyz: np.ndarray, others=(), touching: bool = False):
     wb = _width(rb, side_b, sb)
     edge_b = dist - wb  # b's inner edge, measured from a's line toward b
     meet = edge_b - (2.0 * SPLIT_MARGIN_M + SPLIT_TOL_M if touching else 0.0)
-    cap = np.where(wa > meet, 0.5 * (wa + edge_b) - SPLIT_MARGIN_M, np.inf)
+    mid = np.where(wa > meet, 0.5 * (wa + edge_b) - SPLIT_MARGIN_M, np.inf)
+    cap = mid
     if len(xyz):
         lo, hi = la.xy.min(axis=0) - TWIN_REACH_M, la.xy.max(axis=0) + TWIN_REACH_M
         box = np.all((xyz[:, :2] >= lo) & (xyz[:, :2] <= hi), axis=1)
@@ -468,7 +469,8 @@ def _caps(a, b, xyz: np.ndarray, others=(), touching: bool = False):
     cap = np.where(near, cap, np.inf)
     if not np.isfinite(cap).any():
         return None
-    return side, st, _smooth_cap(st, cap)
+    # Smoothing never lifts the cap past the midline: converging twins overlap more toward a road end.
+    return side, st, np.minimum(_smooth_cap(st, cap), np.where(near, mid, np.inf))
 
 
 def _alongside(line: Polyline, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
