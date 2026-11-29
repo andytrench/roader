@@ -71,6 +71,22 @@ def support_block(structure: Structure, support: Support) -> tuple[float, float]
     raise NotImplementedError(f"support {support.id}: kind {support.kind!r} is not generated in milestone 1")
 
 
+def deck_edge(road: Road, structure: Structure, side: str, s: float) -> float:
+    """|u| of the deck edge the solids sweep on one side at station s (FR-XS-5, FR-ST-3).
+
+    The edge stands the overhang beyond the pavement edge or the outer face of the
+    widest barrier on the deck on that side, whichever is farther out. Abutments span
+    the deck between its edges (D-170).
+    """
+    xs = road.cross_section
+    width = xs.width_left if side == "left" else xs.width_right
+    zone = max(
+        (b.offset_m + b.base_width_m for b in xs.barriers if b.side == side and b.s0 < structure.s_end and b.s1 > structure.s_start),
+        default=0.0,
+    )
+    return max(width(s), zone) + structure.deck.overhang_at(side, s)
+
+
 def skew_knots(structures: list[Structure], umax: float, length: float = math.inf) -> list[SkewKnot]:
     """Piecewise-linear skew field t(s) for one road (structures sorted by s_start).
 

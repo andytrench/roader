@@ -284,9 +284,9 @@ def run_pipeline(
         hold = _tighter(hold, found)
         fits = [dataclasses.replace(f, road=r) for f, r in zip(fits, copy.deepcopy(start_roads), strict=True)]
         by_id = {f.road.id: f for f in fits}
-        overhang = {st.carried_road: max(st.deck.overhang("left"), st.deck.overhang("right"), 0.0) for st in model.structures}
+        overhang = _deck_reach(model)
         extents, xflags = cover_crossed_roads(
-            extents, crossings, lambda c, t, by_id=by_id, ov=overhang: _crossed_footprint(by_id, c, t, rules, ov.get(c.upper_road, 0.0)), hold, lengths
+            extents, crossings, lambda c, t, by_id=by_id, ov=overhang: _crossed_footprint(by_id, c, t, rules, ov.get(c.upper_road, (0.0, 0.0))), hold, lengths
         )
         flags.extend(xflags)
         model, layout_flags, completions = layout(fits, copy.deepcopy(start_barriers), extents, hold)
@@ -486,17 +486,36 @@ def _capped_flags(first, final) -> list[Flag]:
     return out
 
 
-def _crossed_footprint(by_id, c, t: float, rules, overhang: float = 0.0) -> tuple[float, float]:
+def _deck_reach(model: RoadModel) -> dict[str, tuple[float, float]]:
+    """Per carried road, how far its widest deck edge as swept stands beyond the pavement edge (right, left)."""
+    from roader.solids.stations import deck_edge
+
+    out: dict[str, tuple[float, float]] = {}
+    for st in model.structures:
+        road = model.road(st.carried_road)
+        xs = road.cross_section
+        stations = [st.s_start, 0.5 * (st.s_start + st.s_end), st.s_end]
+        reach = tuple(
+            max(max(deck_edge(road, st, side, s) - width(s) for s in stations), 0.0)
+            for side, width in (("right", xs.width_right), ("left", xs.width_left))
+        )
+        old = out.get(st.carried_road, (0.0, 0.0))
+        out[st.carried_road] = (max(old[0], reach[0]), max(old[1], reach[1]))
+    return out
+
+
+def _crossed_footprint(by_id, c, t: float, rules, overhang: tuple[float, float] = (0.0, 0.0)) -> tuple[float, float]:
     """Deck-end stations whose abutment block clears the crossed pavement by the least lateral clearance (D-166, D-170).
 
     The block reaches ``abutment_thickness`` from the deck end into the span, so the
     support-line footprint of the pavement is widened by that much at each end. The block
-    spans the deck, ``overhang`` beyond each pavement edge (known once laid out, D-171).
+    spans the deck, whose edges stand ``overhang`` (right, left) beyond the pavement edges
+    as swept, barriers on the deck included (known once laid out, D-171).
     """
     upper, lower = by_id[c.upper_road], by_id[c.lower_road]
     least = rules.get("clearance.lateral.support", road_class=lower.road.road_class).low
     xs = upper.road.cross_section
-    across = (-xs.width_right(c.upper_s) - overhang, xs.width_left(c.upper_s) + overhang)
+    across = (-xs.width_right(c.upper_s) - overhang[0], xs.width_left(c.upper_s) + overhang[1])
     a, b = _footprint_on(upper, lower, c, least, t=t, across=across)
     thick = abutment_thickness(rules, era_of(None))
     return a - thick, b + thick
