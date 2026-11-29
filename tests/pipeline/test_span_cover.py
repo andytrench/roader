@@ -60,6 +60,17 @@ def test_d171_the_footprint_is_read_at_the_skew_held_at_the_nearest_end():
     assert seen == [("cx_a", pytest.approx(0.2)), ("cx_b", pytest.approx(math.tan(0.9)))]
 
 
+def test_fr_ex_1_a_moved_end_stops_at_its_road_end_and_is_clipped():
+    """Henderson I-215: a relaid footprint (D-170, D-171) moved a deck end to s=-0.15 and the
+    solids dropped the road (FR-EX-1). With the road lengths, ends stop at the road (FR-VC-4)."""
+    e = StructureExtent("up", 0.0, 36.0, "sheet_break", (0.0, 36.0), None)
+    late = StructureExtent("up", 300.0, 335.0, "sheet_break", (300.0, 335.0), None)
+    out, flags = cover_crossed_roads([e, late], [_crossing(6.0), _crossing(330.0, cid="cx_b")], lambda c, t: (c.upper_s - 9.0, c.upper_s + 9.0), lengths={"up": 336.0})
+    assert [(x.s_start, x.s_end, x.clipped) for x in out] == [(0.0, 36.0, True), (300.0, 336.0, True)]
+    assert [f.code for f in flags] == ["FR-VC-4:span_extended"]
+    assert "end 335.0 -> 336.0" in flags[0].message and "stopped at the road end" in flags[0].message
+
+
 def test_d166_the_footprint_uses_the_supports_skew():
     """Supports follow the mean skew of the crossings under the deck (FR-ST-4), so the footprint is read along those lines."""
     e = StructureExtent("up", 600.0, 640.0, "class17", None, (600.0, 640.0))

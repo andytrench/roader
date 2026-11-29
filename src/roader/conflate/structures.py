@@ -147,6 +147,7 @@ def cover_crossed_roads(
     crossings: list[Crossing],
     footprint: Callable[[Crossing, float], tuple[float, float]],
     hold: dict[str, Callable[[float], float]] | None = None,
+    lengths: dict[str, float] | None = None,
 ) -> tuple[list[StructureExtent], list[Flag]]:
     """A deck spans every road it crosses (FR-VC-4, FR-ST-3, D-166).
 
@@ -158,6 +159,9 @@ def cover_crossed_roads(
     read square on the centerline, which a skewed abutment's line overruns (D-171).
     ``hold`` (road id to the |tan skew| its sweep holds at a station, D-171) caps the skew
     each footprint is read at to the one held at the extent end nearest the crossing.
+    With ``lengths`` (road id to length), a moved end stops at its road's end and the
+    extent is marked ``clipped``, as in ``chain_extents``: a deck never spans past its
+    road (FR-EX-1), and an end there that no link continues is open (D-167).
     """
     out, flags = [], []
     for e in extents:
@@ -176,15 +180,22 @@ def cover_crossed_roads(
 
         spans = [footprint(c, held(c)) for c in on]
         a, b = min(e.s_start, *(lo for lo, _ in spans)), max(e.s_end, *(hi for _, hi in spans))
-        if a >= e.s_start and b <= e.s_end:
+        clipped = e.clipped
+        if lengths and e.road_id in lengths:
+            ca, cb = max(a, 0.0), min(b, lengths[e.road_id])
+            clipped = clipped or (ca, cb) != (a, b)
+            a, b = ca, cb
+        if (a, b, clipped) == (e.s_start, e.s_end, e.clipped):
             out.append(e)
             continue
-        moved = [f"{name} {old:.1f} -> {new:.1f}" for name, old, new in (("start", e.s_start, a), ("end", e.s_end, b)) if new != old]
-        flags.append(Flag(
-            "FR-VC-4:span_extended", e.road_id, "FR-VC-4",
-            f"{e.method} span s={e.s_start:.1f}-{e.s_end:.1f} ends on a crossed road; {', '.join(moved)} to clear its pavement and lateral clearance",
-        ))
-        out.append(StructureExtent(e.road_id, a, b, e.method, e.geom, e.class17, e.one_sided, list(e.chained), e.clipped))
+        if a < e.s_start or b > e.s_end:
+            moved = [f"{name} {old:.1f} -> {new:.1f}" for name, old, new in (("start", e.s_start, a), ("end", e.s_end, b)) if new != old]
+            stop = " (stopped at the road end)" if clipped and not e.clipped else ""
+            flags.append(Flag(
+                "FR-VC-4:span_extended", e.road_id, "FR-VC-4",
+                f"{e.method} span s={e.s_start:.1f}-{e.s_end:.1f} ends on a crossed road; {', '.join(moved)} to clear its pavement and lateral clearance{stop}",
+            ))
+        out.append(StructureExtent(e.road_id, a, b, e.method, e.geom, e.class17, e.one_sided, list(e.chained), clipped))
     return out, flags
 
 
