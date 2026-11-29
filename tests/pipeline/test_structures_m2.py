@@ -141,6 +141,26 @@ def test_fr_cr_3_twin_joint_follows_the_gap_station_by_station():
     _joint_check(model)
 
 
+def test_fr_cr_3_twin_joint_holds_at_a_skewed_deck_end_past_its_last_station():
+    """Wright Co Fenning Avenue: the twin decks are staggered and the gap narrows past one
+    deck's end. Its skewed end reaches 5 m along the road beyond s_end on the joint side, where
+    no station was sampled, and that corner and its abutment stood in the other deck (FR-CR-3,
+    FR-SV-7, D-134)."""
+    import dataclasses
+
+    model = twin_model(converge=-0.05)
+    east = model.structures[1]
+    shift = -8.0  # the ends move; the median pier stays
+    model.structures[1] = dataclasses.replace(
+        east, s_start=east.s_start + shift, s_end=east.s_end + shift,
+        supports=[dataclasses.replace(sp, station=sp.station + shift) if sp.kind == "abutment" else sp for sp in east.supports],
+    )
+    road = model.road(east.carried_road)
+    road.cross_section.barriers = [dataclasses.replace(b, s0=b.s0 + shift, s1=b.s1 + shift) for b in road.cross_section.barriers]
+    twin_joints(model.structures, {r.id: r for r in model.roads}, model.crossings)
+    _joint_check(model)
+
+
 def test_fr_cr_3_a_deck_twinned_twice_on_one_side_keeps_the_tighter_joint():
     """New Orleans st_11e833634214 twins three decks; a later pair must not undo an earlier joint (D-134)."""
     from roader.model.geometry import Knot, Piecewise

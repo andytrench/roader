@@ -102,10 +102,19 @@ def _end_slope(st: Structure, near: float) -> float:
 
 
 def _beside(a: Structure, b: Structure, ra: Road, rb: Road) -> list[tuple[float, float, float]]:
-    """Stations of ``a`` with ``b``'s road alongside its deck: (s on a, s on b, u of a's line on b)."""
+    """Stations of ``a`` with ``b``'s road alongside its deck: (s on a, s on b, u of a's line on b).
+
+    The stations run past each end of ``a`` as far as its skewed end line reaches along the
+    road across the deck, so the joint is set where that end's corners stand.
+    """
     margin = max(abs(_end_slope(b, b.s_start)), abs(_end_slope(b, b.s_end))) * (max(k.value for k in rb.cross_section.width_left.knots) + b.deck.overhang_m) + 1.0
+    half = max(max(k.value for k in _width(ra, side).knots) + max(a.deck.overhang(side), 0.0) for side in ("left", "right"))
+    lo = max(a.s_start - abs(_end_slope(a, a.s_start)) * half, 0.0)
+    hi = min(a.s_end + abs(_end_slope(a, a.s_end)) * half, ra.length)
     out = []
-    ss = np.arange(a.s_start, a.s_end + 1e-9, TWIN_STEP_M)
+    ss = np.unique(np.concatenate([
+        [lo], np.arange(a.s_start, lo - 1e-9, -TWIN_STEP_M)[::-1], np.arange(a.s_start, a.s_end + 1e-9, TWIN_STEP_M), [a.s_end], np.arange(a.s_end, hi + 1e-9, TWIN_STEP_M), [hi],
+    ]))
     ev = [ra.alignment.evaluate(float(s)) for s in ss]
     if not ev:
         return out
@@ -145,7 +154,7 @@ def _joint_overhangs(a: Structure, ra: Road, side_a: str, b: Structure, rb: Road
         x = max(min(room - y, hi_a), lo_a)
         va.append((s, x))
         vb.append((sb, y))
-    return _window_min(va, _window(a, ra, side_a)), _window_min(vb, _window(b, rb, side_b))
+    return _window_min(va, _window(a, ra, side_a), (a.s_start, a.s_end)), _window_min(vb, _window(b, rb, side_b), (b.s_start, b.s_end))
 
 
 def _window(st: Structure, road: Road, side: str) -> float:
@@ -156,10 +165,17 @@ def _window(st: Structure, road: Road, side: str) -> float:
     return 2.0 * TWIN_STEP_M + t * half
 
 
-def _window_min(values: list[tuple[float, float]], reach: float) -> list[tuple[float, float]]:
+def _window_min(values: list[tuple[float, float]], reach: float, span: tuple[float, float] | None = None) -> list[tuple[float, float]]:
     """Each value the least within ``reach`` of its station, so the joint holds between samples, through
-    a steep width taper and along a skewed deck end (D-134)."""
-    return [(s, min(v for q, v in values if abs(q - s) <= reach)) for s, _ in values]
+    a steep width taper and along a skewed deck end (D-134).
+
+    ``span``: the deck's station range. A station inside it takes the least of the stations inside it
+    only; stations past an end, where only that end's skewed corner stands, take every station in reach.
+    """
+    def inside(s: float) -> bool:
+        return span is None or span[0] - 1e-9 <= s <= span[1] + 1e-9
+
+    return [(s, min(v for q, v in values if abs(q - s) <= reach and (inside(q) or not inside(s)))) for s, _ in values]
 
 
 def _profile(values: list[tuple[float, float]], prov) -> Piecewise:
