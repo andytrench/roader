@@ -7,6 +7,8 @@ pavement runs on across the median, each stops at the line midway between them.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -117,6 +119,24 @@ def test_fr_xs_4_split_holds_to_the_road_end():
         for s in (road.length - 2.5, road.length, 0.0, 2.5):
             y = road.alignment.offset_point(s, road.cross_section.width_left(s))[1]
             assert abs(y) < 0.1, (road.id, s, y)
+
+
+def test_fr_xs_4_converging_twins_split_to_the_road_end():
+    """Twins converging at about half a degree: at a road end the twin's nearest point projects back past
+    that end, and the end is still capped (FR-XS-4, FR-SV-7)."""
+    from roader.fit.median import split_twin_medians
+
+    fits = _overlapping(9.0)
+    wb = fits[1].road
+    wb.alignment = scenes.alignment(300.0, 7.0, math.pi + 0.01, [("line", 600.0, 0.0, 0.0)])
+    fits[1].line = Polyline.from_alignment(wb.alignment)
+    split_twin_medians(fits, np.zeros((0, 3)))
+    for f, g in (fits, fits[::-1]):
+        road, other = f.road, g.road
+        for s in (road.length - 2.5, road.length, 0.0, 2.5):
+            x, y = road.alignment.offset_point(s, road.cross_section.width_left(s))
+            so, uo = other.alignment.project(x, y)
+            assert uo > other.cross_section.width_left(so) - 1e-3, (road.id, s, uo)
 
 
 def test_fr_xs_1_twins_stop_at_the_median_barrier_face():

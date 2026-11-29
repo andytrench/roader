@@ -415,12 +415,12 @@ def _caps(a, b, xyz: np.ndarray, others=(), touching: bool = False):
     ra, rb, la, lb = a.road, b.road, a.line, b.line
     st = np.append(np.arange(0.0, ra.length, SPLIT_STEP_M), ra.length)  # the cap holds to the road's end
     pa = la.point(st)
-    sb, ub, okb = lb.project(pa, max_dist=TWIN_REACH_M)
+    sb, ub, okb = _alongside(lb, pa)
     if not okb.any():
         return None
     sb = np.clip(np.nan_to_num(sb), 0.0, rb.length)
     qb = lb.point(sb)
-    sa2, ua, oka = la.project(qb, max_dist=TWIN_REACH_M)
+    sa2, ua, oka = _alongside(la, qb)
     ua = np.nan_to_num(ua)
     parallel = np.abs(np.cos(la.heading(st) - lb.heading(sb))) >= math.cos(math.radians(TWIN_PARALLEL_DEG))
     za = np.array([ra.profile.z(float(s)) for s in st])
@@ -469,6 +469,14 @@ def _caps(a, b, xyz: np.ndarray, others=(), touching: bool = False):
     if not np.isfinite(cap).any():
         return None
     return side, st, _smooth_cap(st, cap)
+
+
+def _alongside(line: Polyline, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``line.project`` within TWIN_REACH_M, also ok up to SPLIT_STEP_M past an end: at a road end the
+    nearest point of a converging twin projects just past it, and the cap must still reach that end."""
+    s, u, ok = line.project(xy, max_dist=TWIN_REACH_M)
+    past = np.maximum(-np.nan_to_num(s, nan=-np.inf), np.nan_to_num(s, nan=np.inf) - line.length)
+    return s, u, ok | ((past <= SPLIT_STEP_M) & (np.abs(np.nan_to_num(u, nan=np.inf)) <= TWIN_REACH_M))
 
 
 def _smooth_cap(st: np.ndarray, cap: np.ndarray) -> np.ndarray:
