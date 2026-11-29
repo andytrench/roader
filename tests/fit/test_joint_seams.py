@@ -211,3 +211,23 @@ def test_ac_h4_continuation_continues_the_parents_cross_slope_transition():
     joint_fit(items, [link], [], RULES)
     v, n = link_violations(link, {it.road.id: it.road for it in items})
     assert n > 0 and v == [], [q.message for q in v]
+
+
+def test_ac_h4_continuation_on_a_tight_curve_continues_each_sides_transition():
+    """D-164 on a 20 m radius (Lorain lk_aea8955a1afd): 5 m along the child's tangent lies 0.6 m off the
+    parent's line, across its crown, so the change of cross slope is read along the parent's own
+    stations on each side, not along the child's tangent (AC-H4, FR-AF-3)."""
+    k = 0.05
+    a = scenes.road("first", "ramp", "motorway_link", True, scenes.alignment(0.0, 0.0, 0.0, [("arc", 60.0, k, k)]), scenes.profile(scenes.MAIN_Z, -0.02, [(60.0, -0.02)]), scenes.section(4.0, 4.0, 0.0, 0.0))
+    x, y, h, _k = a.alignment.evaluate(a.length)
+    b = scenes.road("second", "ramp", "motorway_link", True, scenes.alignment(x, y, h, [("arc", 60.0, k, k)]), scenes.profile(a.profile.z(a.length), -0.02, [(60.0, -0.02)]), scenes.section(4.0, 4.0, 0.0, 0.0))
+    # Crowned (each side falls away from the crown line), the crown easing from 3% to 1% through the seam.
+    a.cross_section.slope_left = scenes.piecewise([(0.0, -0.03), (30.0, -0.03), (60.0, -0.01)])
+    a.cross_section.slope_right = scenes.piecewise([(0.0, 0.03), (30.0, 0.03), (60.0, 0.01)])
+    b.cross_section.slope_left = scenes.piecewise([(0.0, -0.01), (30.0, -0.02), (60.0, -0.02)])
+    b.cross_section.slope_right = scenes.piecewise([(0.0, 0.01), (30.0, 0.02), (60.0, 0.02)])
+    items = _independent([a, b])
+    link = Link("lk_cont", a.id, "end", b.id, "start", "continue", from_s=a.length, to_s=0.0)
+    joint_fit(items, [link], [], RULES)
+    v, n = link_violations(link, {it.road.id: it.road for it in items})
+    assert n > 0 and v == [], [q.message for q in v]

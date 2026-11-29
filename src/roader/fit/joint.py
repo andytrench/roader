@@ -178,15 +178,24 @@ def _hold(pw: Piecewise, s_c: float, length: float, values: tuple[float, float],
 def _slope_across(child: Road, parent: Road, s: float, side: float, fallback: tuple[float, float] | None, shift: float = 0.0) -> float | None:
     """Mean surface slope of the parent across the child's direction under one side of the child at its station s.
 
-    ``shift``: the sample line moved that far along the child's direction (behind
-    it when negative). No parent pavement under it: the slope at ``fallback``, or None.
+    ``shift``: each sample moved that far along the parent's line from where it lies
+    at s, in the child's direction (behind it when negative), at the same parent offset:
+    on a tight curve a line along the child's tangent would cross the parent's crown.
+    No parent pavement under it: the slope at ``fallback``, or None.
     """
     t_c, n_c, _k = _frame(child, s)
     vals = []
     for u in _side_offsets(child, s, side):
         x, y = child.alignment.offset_point(s, u)
-        x, y = x + shift * t_c[0], y + shift * t_c[1]
         ps, pu = _project(parent, x, y)
+        if shift != 0.0:
+            qx, qy = parent.alignment.offset_point(ps, pu)
+            if math.hypot(x - qx, y - qy) > PAST_END_M:
+                continue
+            ps = ps + shift * (1.0 if _frame(parent, ps)[0] @ t_c >= 0.0 else -1.0)
+            if not 0.0 <= ps <= parent.length:
+                continue
+            x, y = parent.alignment.offset_point(ps, pu)
         wl, wr = parent.cross_section.width_left(ps), parent.cross_section.width_right(ps)
         if not (-wr <= pu <= wl):
             continue
