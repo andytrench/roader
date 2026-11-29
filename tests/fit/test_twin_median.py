@@ -105,6 +105,20 @@ def test_fr_xs_4_overlapping_twins_split_at_the_midline():
     assert fits[0].road.cross_section.width_right(300.0) == pytest.approx(5.5)
 
 
+def test_fr_xs_4_split_holds_to_the_road_end():
+    """The cap reaches each road's end, not only the last 5 m sample short of it (Lorain rd_316010b4d499,
+    whose uncapped end width ran 2 m into its twin's deck; FR-XS-4, FR-XS-1, FR-SV-7)."""
+    from roader.fit.median import split_twin_medians
+
+    fits = _overlapping(9.0)
+    split_twin_medians(fits, np.zeros((0, 3)))
+    for f in fits:
+        road = f.road
+        for s in (road.length - 2.5, road.length, 0.0, 2.5):
+            y = road.alignment.offset_point(s, road.cross_section.width_left(s))[1]
+            assert abs(y) < 0.1, (road.id, s, y)
+
+
 def test_fr_xs_1_twins_stop_at_the_median_barrier_face():
     from roader.fit.median import split_twin_medians
 

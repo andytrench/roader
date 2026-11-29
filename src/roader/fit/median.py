@@ -413,7 +413,7 @@ def _caps(a, b, xyz: np.ndarray, others=(), touching: bool = False):
     reproduces the cap it was split at (the D-103 reference).
     """
     ra, rb, la, lb = a.road, b.road, a.line, b.line
-    st = np.arange(0.0, ra.length, SPLIT_STEP_M)
+    st = np.append(np.arange(0.0, ra.length, SPLIT_STEP_M), ra.length)  # the cap holds to the road's end
     pa = la.point(st)
     sb, ub, okb = lb.project(pa, max_dist=TWIN_REACH_M)
     if not okb.any():
