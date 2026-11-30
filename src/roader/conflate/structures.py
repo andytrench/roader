@@ -35,6 +35,8 @@ BAND_PERCENTILE = 10.0
 BAND_MIN_POINTS = 4
 GAP_BRIDGE_M = 4.0  # elevated runs separated by less than this are one run
 MIN_STRUCTURE_M = 18.0
+JOINT_END_M = 1.0  # a continue link this close to a road end joins that end (D-177)
+JOINT_PLAN_M = 0.05  # two road ends this close in plan meet at a continue joint (D-177)
 DECK_CLASS = 17
 DECK_CLASS_MIN_POINTS = 3
 DECK_SURFACE_TOL_M = 0.5
@@ -148,6 +150,8 @@ def cover_crossed_roads(
     footprint: Callable[[Crossing, float], tuple[float, float]],
     hold: dict[str, Callable[[float], float]] | None = None,
     lengths: dict[str, float] | None = None,
+    continues: dict[tuple[str, str], tuple[str, str, float]] | None = None,
+    min_continued: float = 0.0,
 ) -> tuple[list[StructureExtent], list[Flag]]:
     """A deck spans every road it crosses (FR-VC-4, FR-ST-3, D-166).
 
@@ -162,8 +166,13 @@ def cover_crossed_roads(
     With ``lengths`` (road id to length), a moved end stops at its road's end and the
     extent is marked ``clipped``, as in ``chain_extents``: a deck never spans past its
     road (FR-EX-1), and an end there that no link continues is open (D-167).
+    ``continues`` (``continue_ends``) maps a road end to the road end a continue link
+    joins it to: the part of a moved end cut off there carries on onto that road as a
+    rule extent from the joint, at least ``min_continued`` long, or widens an extent
+    already reaching the joint (D-177).
     """
     out, flags = [], []
+    carry: list[tuple[str, float, float]] = []
     for e in extents:
         on = [c for c in crossings if c.upper_road == e.road_id and e.s_start - 1.0 <= c.upper_s <= e.s_end + 1.0]
         if not on:
@@ -184,6 +193,13 @@ def cover_crossed_roads(
         if lengths and e.road_id in lengths:
             ca, cb = max(a, 0.0), min(b, lengths[e.road_id])
             clipped = clipped or (ca, cb) != (a, b)
+            for end, past in (("start", ca - a), ("end", b - cb)):
+                joint = (continues or {}).get((e.road_id, end))
+                if past > 0.0 and joint is not None and joint[0] in lengths:
+                    other, other_end, s_joint = joint
+                    reach = max(past, min_continued)
+                    lo, hi = (s_joint - reach, s_joint) if other_end == "end" else (s_joint, s_joint + reach)
+                    carry.append((other, max(lo, 0.0), min(hi, lengths[other])))
             a, b = ca, cb
         if (a, b, clipped) == (e.s_start, e.s_end, e.clipped):
             out.append(e)
@@ -196,7 +212,42 @@ def cover_crossed_roads(
                 f"{e.method} span s={e.s_start:.1f}-{e.s_end:.1f} ends on a crossed road; {', '.join(moved)} to clear its pavement and lateral clearance{stop}",
             ))
         out.append(StructureExtent(e.road_id, a, b, e.method, e.geom, e.class17, e.one_sided, list(e.chained), clipped))
+    for road_id, lo, hi in carry:
+        if hi - lo <= 0.0:
+            continue
+        k = next((k for k, x in enumerate(out) if x.road_id == road_id and x.s_start <= hi + STEP_M and x.s_end >= lo - STEP_M), None)
+        if k is None:
+            out.append(StructureExtent(road_id, lo, hi, "rule", None, None))
+            continue
+        x = out[k]
+        if lo < x.s_start or hi > x.s_end:
+            out[k] = StructureExtent(road_id, min(x.s_start, lo), max(x.s_end, hi), x.method, x.geom, x.class17, x.one_sided, list(x.chained), x.clipped)
     return out, flags
+
+
+def continue_ends(links: list[Link], roads: dict[str, Road]) -> dict[tuple[str, str], tuple[str, str, float]]:
+    """Road end to the road end a continue link joins it to, with the joint station on that road (D-177).
+
+    Only ends that meet: each link station within ``JOINT_END_M`` of its road end, and the
+    two points within ``JOINT_PLAN_M`` of each other in plan.
+    """
+    out: dict[tuple[str, str], tuple[str, str, float]] = {}
+    for lk in sorted(links, key=lambda k: k.id):
+        if lk.kind != "continue" or lk.from_road not in roads or lk.to_road not in roads or lk.from_road == lk.to_road:
+            continue
+        ends = []
+        for rid, end, s in ((lk.from_road, lk.from_end, lk.from_s), (lk.to_road, lk.to_end, lk.to_s)):
+            at = 0.0 if end == "start" else roads[rid].length
+            ends.append((rid, end, at if s is None else s, abs((at if s is None else s) - at) <= JOINT_END_M))
+        (ra, ea, sa, oka), (rb, eb, sb, okb) = ends
+        if not (oka and okb):
+            continue
+        (xa, ya, *_), (xb, yb, *_) = roads[ra].alignment.evaluate(sa), roads[rb].alignment.evaluate(sb)
+        if math.hypot(xb - xa, yb - ya) > JOINT_PLAN_M:
+            continue
+        out.setdefault((ra, ea), (rb, eb, sb))
+        out.setdefault((rb, eb), (ra, ea, sa))
+    return out
 
 
 SEAM_REACH_M = 2.0  # a run starting this close to its road's seam starts on the parent's deck

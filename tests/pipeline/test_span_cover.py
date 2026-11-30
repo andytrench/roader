@@ -71,6 +71,55 @@ def test_fr_ex_1_a_moved_end_stops_at_its_road_end_and_is_clipped():
     assert "end 335.0 -> 336.0" in flags[0].message and "stopped at the road end" in flags[0].message
 
 
+FOOT = lambda c, t: (c.upper_s - 9.0, c.upper_s + 9.0)
+LENGTHS = {"up": 336.0, "down": 400.0}
+
+
+def test_d177_the_part_cut_off_at_a_continue_joint_carries_on_onto_the_next_road():
+    """Henderson: the North Arroyo Grande deck was stopped at its road start (D-174); the
+    bridge carries on onto South Arroyo Grande Boulevard (FR-VC-4, FR-ST-3)."""
+    e = StructureExtent("up", 0.0, 36.0, "sheet_break", (0.0, 36.0), None)
+    joined_end = {("up", "start"): ("down", "end", 400.0)}
+    out, _ = cover_crossed_roads([e], [_crossing(6.0)], FOOT, lengths=LENGTHS, continues=joined_end, min_continued=1.5)
+    assert [(x.road_id, x.s_start, x.s_end, x.method) for x in out] == [("up", 0.0, 36.0, "sheet_break"), ("down", 397.0, 400.0, "rule")]
+    joined_start = {("up", "start"): ("down", "start", 0.0)}
+    out, _ = cover_crossed_roads([e], [_crossing(6.0)], FOOT, lengths=LENGTHS, continues=joined_start, min_continued=1.5)
+    assert (out[1].road_id, out[1].s_start, out[1].s_end) == ("down", 0.0, 3.0)
+
+
+def test_d177_a_carried_on_deck_holds_its_abutment():
+    """The continued deck is at least an abutment thick, so its block stays on it (FR-ST-3)."""
+    e = StructureExtent("up", 0.0, 36.0, "sheet_break", (0.0, 36.0), None)
+    out, _ = cover_crossed_roads([e], [_crossing(8.0)], FOOT, lengths=LENGTHS, continues={("up", "start"): ("down", "end", 400.0)}, min_continued=1.5)
+    assert (out[1].s_start, out[1].s_end) == (398.5, 400.0)
+
+
+def test_d177_a_deck_already_at_the_joint_is_widened_once_not_duplicated():
+    e = StructureExtent("up", 0.0, 36.0, "sheet_break", (0.0, 36.0), None)
+    there = StructureExtent("down", 350.0, 399.5, "class17", None, (350.0, 399.5))
+    joint = {("up", "start"): ("down", "end", 400.0)}
+    out, _ = cover_crossed_roads([e, there], [_crossing(6.0)], FOOT, lengths=LENGTHS, continues=joint, min_continued=1.5)
+    again, _ = cover_crossed_roads(out, [_crossing(6.0)], FOOT, lengths=LENGTHS, continues=joint, min_continued=1.5)
+    for res in (out, again):
+        assert [(x.road_id, x.s_start, x.s_end, x.method) for x in res] == [("up", 0.0, 36.0, "sheet_break"), ("down", 350.0, 400.0, "class17")]
+
+
+def test_d177_only_road_ends_that_meet_are_continue_joints():
+    from roader.conflate.structures import continue_ends
+    from roader.model.schema import Link
+    from tests.pipeline import scenes as S
+
+    flat = S._flat(100.0)
+    a = S.street("a", "A Street", 100.0, 0.0, flat, centre=(-50.0, 0.0))
+    b = S.street("b", "B Street", 100.0, 0.0, flat, centre=(50.0, 0.0))
+    far = S.street("c", "C Street", 100.0, 0.0, flat, centre=(52.0, 0.0))
+    roads = {r.id: r for r in (a, b, far)}
+    links = [Link("lk_ab", a.id, "end", b.id, "start", "continue"), Link("lk_ac", a.id, "end", far.id, "start", "continue", 100.0, 0.0)]
+    got = continue_ends(links, roads)
+    assert got == {(a.id, "end"): (b.id, "start", 0.0), (b.id, "start"): (a.id, "end", 100.0)}
+    assert continue_ends([Link("lk_d", a.id, "end", b.id, "start", "diverge")], roads) == {}
+
+
 def test_d166_the_footprint_uses_the_supports_skew():
     """Supports follow the mean skew of the crossings under the deck (FR-ST-4), so the footprint is read along those lines."""
     e = StructureExtent("up", 600.0, 640.0, "class17", None, (600.0, 640.0))

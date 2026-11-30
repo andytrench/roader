@@ -54,6 +54,7 @@ from roader.conflate.structures import (
     StructureExtent,
     absorb_diverging,
     chain_extents,
+    continue_ends,
     cover_crossed_roads,
     find_extents,
     side_drop,
@@ -180,7 +181,8 @@ def run_pipeline(
         extents.append(StructureExtent(c.upper_road, a, b, "rule", None, None))
         flags.append(Flag("FR-VC-4:not_found", c.id, "FR-VC-4", "no structure ends found in the data; span set from the crossed road and lateral clearance rule"))
     lengths = {f.road.id: f.road.length for f in fits}
-    extents, xflags = cover_crossed_roads(extents, crossings, lambda c, t: _crossed_footprint(by_id, c, t, rules), lengths=lengths)
+    carry_on = {"lengths": lengths, "continues": continue_ends(links, {f.road.id: f.road for f in fits}), "min_continued": abutment_thickness(rules, era_of(None))}
+    extents, xflags = cover_crossed_roads(extents, crossings, lambda c, t: _crossed_footprint(by_id, c, t, rules), **carry_on)
     flags.extend(xflags)
     extents = chain_extents(extents, drops, lengths)
     extents, xflags = _over_something(extents, crossings)
@@ -292,7 +294,7 @@ def run_pipeline(
         by_id = {f.road.id: f for f in fits}
         overhang = _deck_reach(model)
         extents, xflags = cover_crossed_roads(
-            extents, crossings, lambda c, t, by_id=by_id, ov=overhang: _crossed_footprint(by_id, c, t, rules, ov.get(c.upper_road, (0.0, 0.0))), hold, lengths
+            extents, crossings, lambda c, t, by_id=by_id, ov=overhang: _crossed_footprint(by_id, c, t, rules, ov.get(c.upper_road, (0.0, 0.0))), hold, **carry_on
         )
         flags.extend(xflags)
         model, layout_flags, completions = layout(fits, copy.deepcopy(start_barriers), extents, hold)

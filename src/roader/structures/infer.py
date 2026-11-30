@@ -26,7 +26,7 @@ from dataclasses import dataclass
 import numpy as np
 import shapely
 
-from roader.conflate.structures import StructureExtent
+from roader.conflate.structures import StructureExtent, continue_ends
 from roader.evidence import Evidence
 from roader.fit.road import RoadFit
 from roader.model.provenance import Provenance, Source
@@ -671,7 +671,7 @@ def open_ends(structures: list[Structure], roads: dict[str, Road], links: list[L
             at = 0.0 if end == "start" else road.length
             if s is None or abs(s - at) <= OPEN_END_M:
                 joined.add((rid, end))
-    flags: list[Flag] = []
+    flags: list[Flag] = continued_joints(structures, roads, links)
     for st in structures:
         road = roads.get(st.carried_road)
         if road is None:
@@ -689,4 +689,38 @@ def open_ends(structures: list[Structure], roads: dict[str, Road], links: list[L
         st.supports = [sp for sp in st.supports if sp not in drop]
         ends = ", ".join(f"s={s:.1f}" for s in open_at)
         flags.append(Flag("FR-ST-3:open_end", st.id, "FR-ST-3", f"deck cut by the unit boundary at {ends} of {road.id}; abutment {', '.join(sp.id for sp in drop)} left out"))
+    return flags
+
+
+def continued_joints(structures: list[Structure], roads: dict[str, Road], links: list[Link]) -> list[Flag]:
+    """D-177: two decks meeting at a continue link, one of them stopped at its road end (D-174), are one
+    bridge carried on across the joint; neither has an abutment there (as at an open end, D-167)."""
+    lengths = {rid: r.length for rid, r in roads.items()}
+    joints = continue_ends(links, roads)
+
+    def at_end(road_id: str, end: str) -> list[Structure]:
+        s_end = 0.0 if end == "start" else lengths[road_id]
+        return [st for st in structures if st.carried_road == road_id and abs((st.s_start if end == "start" else st.s_end) - s_end) <= OPEN_END_M]
+
+    flags: list[Flag] = []
+    done: set[frozenset] = set()
+    for (rid, end), (oid, oend, _s) in sorted(joints.items()):
+        pair = frozenset(((rid, end), (oid, oend)))
+        if pair in done:
+            continue
+        done.add(pair)
+        here, there = at_end(rid, end), at_end(oid, oend)
+        if not here or not there or not any("FR-VC-4:clipped_at_road_end" in st.prov.flags for st in here + there):
+            continue
+        for st, e in [(st, end) for st in here] + [(st, oend) for st in there]:
+            s = st.s_start if e == "start" else st.s_end
+            drop = [sp for sp in st.supports if sp.kind == "abutment" and abs(sp.station - s) <= OPEN_END_M]
+            if not drop:
+                continue
+            st.supports = [sp for sp in st.supports if sp not in drop]
+            other = oid if st.carried_road == rid else rid
+            flags.append(Flag(
+                "FR-VC-4:continued", st.id, "FR-VC-4",
+                f"deck carried on across the continue joint at s={s:.1f} of {st.carried_road} onto {other}; abutment {', '.join(sp.id for sp in drop)} left out",
+            ))
     return flags
