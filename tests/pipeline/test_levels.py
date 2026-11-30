@@ -69,6 +69,18 @@ def test_d186_ramp_under_a_street_bridge_is_not_fitted_onto_its_deck():
         assert out.gates[gate].passed, (gate, [v.message for v in out.gates[gate].violations][:3])
 
 
+def test_d186_map_levels_name_the_deck_before_deck_runs():
+    """Bellevue: link 132147575 runs on a long class-17 stretch through Northeast 10th Street's bridge
+    (layer=1, bridge=yes); the map's levels say whose deck it is, and the link is the lower road (D-186, FR-CR-2)."""
+    from roader.pipeline import deck_owner
+
+    bridge, plain = {"bridge": "yes", "layer": "1"}, {"highway": "motorway_link"}
+    assert deck_owner(bridge, plain, run_upper=40.0, run_lower=260.0) == "upper"
+    assert deck_owner(plain, bridge, run_upper=260.0, run_lower=40.0) == "lower"
+    assert deck_owner(plain, plain, run_upper=40.0, run_lower=260.0) == "lower"
+    assert deck_owner(plain, plain, run_upper=60.0, run_lower=60.0) == "upper"
+
+
 @functools.cache
 def _crest_under_deck():
     """A street cresting under the eastbound deck (its cross street's crown), with the D-018 holdout."""

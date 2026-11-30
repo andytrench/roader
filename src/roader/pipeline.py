@@ -43,7 +43,7 @@ from roader.complete import (
 from roader.complete.earthwork import CARRY_FLAG
 from roader.complete.junctions import build_junctions
 from roader.conflate.candidates import SheetCandidate, candidate_flag, unmatched_sheets
-from roader.conflate.crossings import CrossingMeasure, find_crossings
+from roader.conflate.crossings import CrossingMeasure, _tag_level, find_crossings
 from roader.conflate.graph import data_extent, select_roads
 from roader.conflate.register import (
     Neighbour,
@@ -370,9 +370,8 @@ def _streets_off_decks(fits: list[RoadFit], js, ev: Evidence, rules: RuleBook, s
     under the deck from what it does see (FR-OC-1). The deck road keeps its fit.
 
     D-186: any two roads meeting in plan under 2 m apart with no junction get the same refit.
-    Measured heights that close cannot say which is lower, so the deck is the road's whose
-    own line runs on deck returns at its height the longer way through the crossing; the
-    other is the lower road and is refit under it.
+    Measured heights that close cannot say which is lower, so the deck's road is named by
+    ``deck_owner``; the other is the lower road and is refit under it.
     """
     crossings, _measures, _flags = find_crossings(fits)
     by_id = {f.road.id: f for f in fits}
@@ -418,10 +417,11 @@ def _streets_off_decks(fits: list[RoadFit], js, ev: Evidence, rules: RuleBook, s
     for c in sorted(crossings, key=lambda c: c.id):
         if abs(c.dz_m) >= DECK_SHARE_DZ_M or frozenset((c.upper_road, c.lower_road)) in linked or tree is None:
             continue
-        # D-186: the deck at the crossing is the road's that runs on it longer; the other is the lower road and is
-        # refit under it (D-144: a street under a viaduct). Equal runs: the lower road as measured.
+        # D-186: the other road than the deck's is the lower road and is refit under it (D-144: a street under a viaduct).
         upper, lower = (c.upper_road, c.upper_s), (c.lower_road, c.lower_s)
-        refit, (deck_id, s_d) = (upper[0], lower) if deck_run(*lower) > deck_run(*upper) else (lower[0], upper)
+        tu, tl = by_id[c.upper_road].seed.tags_at(c.upper_s), by_id[c.lower_road].seed.tags_at(c.lower_s)
+        owner = deck_owner(tu, tl, run_upper=deck_run(*upper), run_lower=deck_run(*lower))
+        refit, (deck_id, s_d) = (upper[0], lower) if owner == "lower" else (lower[0], upper)
         cells = deck_cells(deck_id, s_d)
         if cells is not None:
             hits.setdefault(refit, []).append((deck_id, cells))
@@ -445,6 +445,18 @@ def _streets_off_decks(fits: list[RoadFit], js, ev: Evidence, rules: RuleBook, s
         fitted[sid] = new
         flags.append(Flag("FR-VC-2:off_deck", sid, "FR-VC-2", f"{old.road.name} met {', '.join(decks)} at deck level with no junction; refit with that deck's surface withheld"))
     return [fitted[f.road.id] for f in fits], flags
+
+
+def deck_owner(tags_upper: dict[str, str], tags_lower: dict[str, str], *, run_upper: float, run_lower: float) -> str:
+    """Whose deck two roads met on, under 2 m apart (D-186): "upper" or "lower" as measured.
+
+    The map's levels at the crossing (layer, bridge; FR-CR-2) when they differ; else the road
+    whose own line runs on deck returns the longer way through it; equal, the upper road.
+    """
+    lu, ll = _tag_level(tags_upper), _tag_level(tags_lower)
+    if lu != ll:
+        return "upper" if lu > ll else "lower"
+    return "lower" if run_lower > run_upper else "upper"
 
 
 def element_failed(element_id: str, req: str, what: str, exc: BaseException) -> Flag:
