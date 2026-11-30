@@ -21,7 +21,7 @@ import math
 
 import numpy as np
 
-from roader.conflate.structures import Share
+from roader.conflate.structures import Share, StructureExtent
 from roader.model.geometry import Knot, Piecewise
 from roader.model.provenance import Source
 from roader.model.schema import (
@@ -56,6 +56,7 @@ MOTORWAY_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link"}
 TWIN_EDGE_KEEP_M = 1.0  # a trimmed deck edge stays this far outside its road's reference line
 CLEAR_STEP_M = 0.5
 CLEAR_TOL_M = 1e-3
+RESTORE_MIN_M = 5.0  # a dropped run reaching less than this past the sideways exit is not restored (D-185)
 FOOTPRINT_STEP_M = 1.0
 BOX_STEP_M = 5.0
 PROFILE_TOL_M = 0.002  # a per-station joint overhang is thinned to this, never above a sampled value
@@ -427,7 +428,12 @@ def _cut(bar: Barrier, s0: float, s1: float) -> Barrier:
 
 
 def attach_shared(
-    structures: list[Structure], shares: list[Share], roads: dict[str, Road], barriers: dict[str, list[Barrier]], crossings: list[Crossing]
+    structures: list[Structure],
+    shares: list[Share],
+    roads: dict[str, Road],
+    barriers: dict[str, list[Barrier]],
+    crossings: list[Crossing],
+    restored: list[tuple[StructureExtent, float]] | None = None,
 ) -> list[Flag]:
     """Record on each parent structure the stretch of every road riding its deck (FR-CR-3).
 
@@ -437,6 +443,10 @@ def attach_shared(
     barriers are cut back to outside it and crossings it carries there take the
     parent's structure. A stretch whose pavement leaves the parent's deck sideways
     is flagged: the parent deck does not cover it.
+
+    A road whose own run was dropped for riding the deck rides it only until it has
+    left the deck sideways; the rest of that run is appended to ``restored`` as its
+    own structure, with the station of the open joint where it leaves (D-185).
     """
     flags: list[Flag] = []
     for sh in shares:
@@ -454,6 +464,17 @@ def attach_shared(
             for side in ("left", "right")
         )
         deck_end = _clear_of_deck(st, parent, child, sh.s_seam, sh.toward, reach, zone, sh.run_end)
+        if sh.run is not None and sh.run_end is not None:
+            # D-185: it rides only until it has left the deck sideways; the rest of its dropped run is its own again.
+            side_end = _clear_of_deck(st, parent, child, sh.s_seam, sh.toward, reach, zone)
+            if (sh.run_end - side_end) * sh.toward >= RESTORE_MIN_M:
+                deck_end = side_end
+                lo, hi = sorted((side_end, sh.run_end))
+                if restored is not None:
+                    restored.append((dataclasses.replace(sh.run, s_start=lo, s_end=hi), side_end))
+                flags.append(
+                    Flag("FR-CR-3:left_deck_sideways", child.id, "FR-CR-3", f"leaves the deck of {st.id} sideways at s={side_end:.1f}; its own structure resumes over s={lo:.1f}-{hi:.1f}")
+                )
         end = _inside_parent(parent, child, deck_end, sh.toward)
         a, b = sorted((sh.s_seam, end))
         a, b = max(a, 0.0), min(b, child.length)

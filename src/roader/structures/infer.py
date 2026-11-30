@@ -877,6 +877,16 @@ def open_ends(structures: list[Structure], roads: dict[str, Road], links: list[L
     return flags
 
 
+def open_joint(st: Structure, s: float) -> list[Flag]:
+    """D-185: a run restored where its road leaves a parent deck sideways starts at an open joint
+    there, elevated beside that deck; it has no abutment at ``s`` (as at an open end, D-167)."""
+    drop = [sp for sp in st.supports if sp.kind == "abutment" and abs(sp.station - s) <= OPEN_END_M]
+    if not drop:
+        return []
+    st.supports = [sp for sp in st.supports if sp not in drop]
+    return [Flag("FR-CR-3:open_joint", st.id, "FR-CR-3", f"open joint off the parent deck at s={s:.1f}; abutment {', '.join(sp.id for sp in drop)} left out")]
+
+
 def continued_joints(structures: list[Structure], roads: dict[str, Road], links: list[Link]) -> list[Flag]:
     """D-177: two decks meeting at a continue link, one of them stopped at its road end (D-174), are one
     bridge carried on across the joint; neither has an abutment there (as at an open end, D-167)."""

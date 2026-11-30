@@ -626,26 +626,61 @@ def test_fr_cr_3_shared_span_ends_where_the_ramp_leaves_the_deck_sideways(monkey
     assert s - t * v < west.s_end - 5.0  # well short of the deck's end line
 
 
-def test_fr_cr_3_ramp_still_on_its_dropped_structure_run_does_not_leave_sideways(monkeypatch):
-    """New Orleans rd_33265bac1124, rd_3f8fa2295161: their own structure runs were dropped for riding
-    the I-10 deck; ended sideways, their elevated pavement stood on nothing (D-133)."""
+def _leaving_inside_its_run(monkeypatch, run_end: float):
     import tests.pipeline.twin_scene as scene
 
     monkeypatch.setattr(scene, "RAMP_SEAM_BEFORE_END", 45.0)
     monkeypatch.setattr(scene, "RAMP_TURN", -0.3)
     model = scene.twin_model(ramp=True)
     roads = {r.id: r for r in model.roads}
-    west, ramp = model.structures[0], model.roads[-1]
+    west = model.structures[0]
+    ramp = model.roads[-1]
     extents = [
         StructureExtent(west.carried_road, west.s_start, west.s_end, "class17", None, (west.s_start, west.s_end)),
-        StructureExtent(ramp.id, 0.0, 35.0, "class17_only", None, (0.0, 35.0)),
+        StructureExtent(ramp.id, 0.0, run_end, "class17_only", None, (0.0, run_end)),
     ]
     kept, shares, _flags = absorb_diverging(extents, model.links, roads)
     assert [e.road_id for e in kept] == [west.carried_road]
     barriers = {r.id: list(r.cross_section.barriers) for r in model.roads}
-    attach_shared(model.structures, shares, roads, barriers, model.crossings)
+    restored: list[StructureExtent] = []
+    flags = attach_shared(model.structures, shares, roads, barriers, model.crossings, restored)
+    return model, west, ramp, restored, flags
+
+
+def test_d185_ramp_leaving_the_deck_sideways_inside_its_dropped_run_gets_the_rest_back(monkeypatch):
+    """Bellevue links 30615043, 557619991 on link 454826562's deck; New Orleans rd_33265bac1124: a ramp
+    whose own run was dropped for riding the deck (D-076) rides it only until it has left the deck
+    sideways; the rest of that run is its own structure again, so it never stands on nothing (D-185)."""
+    model, west, ramp, restored, flags = _leaving_inside_its_run(monkeypatch, 35.0)
     (span,) = west.shared
-    assert span.s_end >= 35.0 - 1e-6
+    upper = model.road(west.carried_road)
+    t = math.tan(west.supports[-1].skew_rad)
+    s, v = upper.alignment.project(*ramp.alignment.offset_point(span.s_end, RAMP_HALF + 0.45))
+    assert s - t * v < west.s_end - 5.0  # it left by the side, well short of the deck's end line
+    assert span.s_end < 35.0 - 5.0
+    ((run, joint),) = restored
+    assert run.road_id == ramp.id and run.method == "class17_only"
+    assert run.s_start == pytest.approx(span.s_end) and run.s_end == pytest.approx(35.0)
+    assert joint == pytest.approx(span.s_end)
+    assert any(f.code == "FR-CR-3:left_deck_sideways" and f.element_id == ramp.id for f in flags)
+
+
+def test_d185_restored_run_has_no_abutment_at_the_open_joint_off_the_parent_deck():
+    """The ramp is elevated where it leaves the parent's deck: an open joint, as at an open end (D-167)."""
+    from roader.structures.infer import open_joint
+
+    model = twin_model()
+    st = model.structures[0]
+    a1, a2 = (sp for sp in st.supports if sp.kind == "abutment")
+    flags = open_joint(st, st.s_start)
+    assert a1 not in st.supports and a2 in st.supports
+    assert [f.code for f in flags] == ["FR-CR-3:open_joint"]
+    assert open_joint(st, 0.5 * (st.s_start + st.s_end)) == []
+
+
+def test_d185_ramp_leaving_sideways_at_its_run_end_restores_nothing(monkeypatch):
+    *_, restored, _flags = _leaving_inside_its_run(monkeypatch, 17.0)
+    assert restored == []
 
 
 def test_fr_cr_3_ramp_leaving_its_own_deck_beyond_the_parent_is_kept():

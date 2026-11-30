@@ -78,7 +78,14 @@ from roader.fit.section import barriers_from_evidence
 from roader.io.points import PointSet
 from roader.io.vectors import VectorEdge
 from roader.model.provenance import Provenance, Source
-from roader.model.schema import ELEMENT_FAILED, Flag, Frame, RoadModel, UnitRecord
+from roader.model.schema import (
+    ELEMENT_FAILED,
+    Flag,
+    Frame,
+    RoadModel,
+    Structure,
+    UnitRecord,
+)
 from roader.model.serialize import dumps, loads
 from roader.rules import RuleBook, era_of
 from roader.structures import (
@@ -95,6 +102,7 @@ from roader.structures.infer import (
     _footprint_on,
     abutment_thickness,
     joined_ends,
+    open_joint,
     parapet_floor,
 )
 
@@ -219,7 +227,8 @@ def run_pipeline(
         roads = {f.road.id: f.road for f in fits}
         structures = []
         joined = joined_ends(roads, links)
-        for e in extents:
+
+        def build(e) -> Structure | None:
             try:
                 res = infer_structure(e, by_id[e.road_id], crossings, by_id, ev, rules, drops[e.road_id], barriers[e.road_id], hold=hold.get(e.road_id))
                 run = _run_to_unit_edge(e, extents, roads[e.road_id], res.structure.deck.depth_m, drops[e.road_id], joined)
@@ -231,7 +240,7 @@ def run_pipeline(
                     res.flags.append(Flag(RUN_FLAG, res.structure.id, "FR-VC-4", f"deck measured s={was[0]:.1f}-{was[1]:.1f} on {e.road_id} cut short by the unit edge; runs on to s={e.s_start:.1f}-{e.s_end:.1f} (D-199)"))
             except Exception as exc:  # noqa: BLE001 - one structure never aborts the unit (FR-EX-1, D-119)
                 out.append(element_failed(e.road_id, "FR-ST-2", f"no structure for the {e.method} span s={e.s_start:.1f}-{e.s_end:.1f}", exc))
-                continue
+                return None
             if e.method == "rule":
                 res.structure.prov.source = Source.RULE
                 res.structure.prov.rule_id = "clearance.lateral.support"
@@ -240,11 +249,24 @@ def run_pipeline(
             out.extend(res.flags)
             filled = parapet_fill(by_id[e.road_id].road, res.structure, barriers[e.road_id], rules)
             barriers[e.road_id].extend(filled)
+            return res.structure
+
+        def finish(road) -> None:
+            _clip_parapets(barriers[road.id], [st for st in structures if st.carried_road == road.id])
+            _parapets_outside_pavement(road, barriers[road.id])
+
+        for e in extents:
+            build(e)
         for f in fits:
-            _clip_parapets(barriers[f.road.id], [st for st in structures if st.carried_road == f.road.id])
-            _parapets_outside_pavement(f.road, barriers[f.road.id])
+            finish(f.road)
         # After the decks' barriers and overhangs are final: a shared stretch ends past the deck edge as swept (D-133).
-        out.extend(attach_shared(structures, shares, roads, barriers, crossings))
+        restored: list = []
+        out.extend(attach_shared(structures, shares, roads, barriers, crossings, restored))
+        for e, joint in restored:
+            st = build(e)
+            if st is not None:
+                out.extend(open_joint(st, joint))
+                finish(by_id[e.road_id].road)
         for f in fits:
             f.road.cross_section.barriers = sorted(barriers[f.road.id], key=lambda b: (b.side, b.s0, b.id))
         # A parent and its linked child share their taper boundary, off their decks (FR-XS-1, D-104).
