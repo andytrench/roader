@@ -143,6 +143,7 @@ def fit_network(
     by_id = {s.id: s for s in seeds}
     halves = {s.id: least_half_width(s, rules) for s in seeds}
     fitted: dict[str, RoadFit] = {}
+    used: dict[str, tuple] = {}  # anchors and neighbours each road was fitted with
     n_workers = _workers(workers)
     pool = None
     try:
@@ -154,6 +155,7 @@ def fit_network(
                 anchors = child_anchors(seed, js, fitted)
                 neighbours = [Neighbour(other.line, halves[other.id]) for other in seeds if other.id != sid]
                 tasks.append((seed, tuple(anchors), neighbours))
+                used[sid] = (tuple(anchors), neighbours)
             done = None
             if n_workers > 1 and (len(tasks) >= PARALLEL_MIN or (pool is not None and len(tasks) > 1)):
                 if pool is None:
@@ -173,12 +175,45 @@ def fit_network(
     finally:
         if pool is not None:
             pool.close()
+    _pin_cycles(sorted(by_id, key=lambda i: (depth[i], i)), by_id, js, fitted, used, ev, rules, strip_factor)
     fits = [fitted[s.id] for s in seeds]
     # Twin carriageways stop at their median (L3, FR-XS-4): with every road fitted, so both inner edges are known.
     split_twin_medians(fits, ev.xyz[~np.asarray(ev.transient, dtype=bool)], linked_pairs(fits, js))
     return fits, js
 
 
+def _pin_cycles(order: list[str], by_id: dict, js: list[Junction], fitted: dict[str, RoadFit], used: dict, ev, rules, strip_factor: float) -> None:
+    """Refit, pinned, every road whose junction parent was not yet fitted at its turn (FR-AF-3, D-051, D-181).
+
+    Junctions can form a cycle (a street ending on a ramp's end is the ramp's child, and the ramp's
+    end the street's, D-124): both roads fall on one level and neither end was pinned. One at a time,
+    each takes the pins its now fitted parents give; the second road of a pair is pinned to the first's
+    new end, which is where it already ends. A continue joint whose end moves more than
+    ``SNAP_FLAG_M`` is flagged ``FR-AF-3:continue_snapped``.
+    """
+    for sid in order:
+        old, neighbours = used.get(sid, ((None, None), []))
+        now = child_anchors(by_id[sid], js, fitted)
+        road = fitted[sid].road
+        ends = [road.alignment.evaluate(0.0)[:2], road.alignment.evaluate(road.length)[:2]]
+        pins = tuple(o if o is not None else n for o, n in zip(old, now, strict=True))
+        new = [i for i in (0, 1) if old[i] is None and pins[i] is not None and math.hypot(pins[i][0] - ends[i][0], pins[i][1] - ends[i][1]) > PIN_SAME_M]
+        if not new:
+            continue
+        fit = fit_road(by_id[sid], ev, rules, strip_factor=strip_factor, anchors=pins, neighbours=neighbours)
+        moved = [fit.road.alignment.evaluate(0.0)[:2], fit.road.alignment.evaluate(fit.road.length)[:2]]
+        for i in new:
+            d = math.hypot(moved[i][0] - ends[i][0], moved[i][1] - ends[i][1])
+            end = "start" if i == 0 else "end"
+            j = next((j for j in js if j.child == sid and j.end == end), None)
+            if j is not None and j.at_parent_end and d > SNAP_FLAG_M:
+                fit.flags.append(Flag("FR-AF-3:continue_snapped", sid, "FR-AF-3", f"{end} moved {d:.2f} m to meet {j.parent} at their continue joint (D-181)"))
+        fitted[sid] = fit
+        used[sid] = (pins, neighbours)
+
+
+PIN_SAME_M = 1e-3  # an end this close to its pin already meets it
+SNAP_FLAG_M = 0.5  # a continue joint end moved farther than this is flagged (D-181)
 PARALLEL_MIN = 12  # roads in one level before starting worker processes pays; once started, later levels use them too
 MAX_WORKERS = 8
 
