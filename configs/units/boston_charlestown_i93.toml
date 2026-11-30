@@ -1,0 +1,20 @@
+# Demo unit: Leverett Connector and I-93 viaduct near Charlestown, Boston, MA (tests/sites_demo.yaml).
+# Hashes are the pins written by scripts/fetch_fixtures.py (FR-PL-3, D-008).
+
+[unit]
+site_id = "boston_charlestown_i93"
+aoi_lonlat = [-71.07336, 42.37098, -71.06692, 42.37591]
+imagery_enabled = false
+
+[lidar]
+path = "data/fixtures/boston_charlestown_i93/lidar.laz"
+name = "MA_CentralEastern_1_2021"
+year = 2021
+quality_level = "QL1"
+sha256 = "e38ad5d157bbc662e254392c0895db3f007fe51c26dd739477cbfd6249b36132"
+
+[vectors.osm]
+enabled = true
+path = "data/fixtures/boston_charlestown_i93/osm.json"
+license = "ODbL-1.0"
+sha256 = "f791385cec872706cf732187edcba737101d970125a601f90e30078cd358cc43"
