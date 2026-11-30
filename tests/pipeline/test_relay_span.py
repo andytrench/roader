@@ -30,7 +30,7 @@ def relaid(points, vectors, truth):
         state["carried"] = {st.carried_road for st in structures}
         return True
 
-    def footprint(by_id, c, t, rules, overhang=0.0):
+    def footprint(by_id, c, t, rules, overhang=(0.0, 0.0)):
         a, b = real_footprint(by_id, c, t, rules, overhang)
         if state["relaid"]:
             a = min(a, -REACH_M)  # the relaid footprint reaches past the road start
