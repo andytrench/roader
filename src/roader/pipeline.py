@@ -27,6 +27,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from roader.complete import (
     Completion,
@@ -353,6 +354,9 @@ DECK_CLASS = 17  # ASPRS bridge deck
 DECK_SHARE_FRACTION = 0.5  # share of deck-class returns that makes the shared surface a deck
 DECK_NEAR_M = 15.0
 DECK_LEVEL_M = 1.5  # cells this close to the deck road's surface are its surface
+DECK_RUN_STEP_M = 2.0
+DECK_RUN_RADIUS_M = 2.0  # deck returns this close to a road's centre line, at its height, carry it there
+DECK_RUN_MAX_M = 150.0  # a run this long either way from the crossing is the deck's own road
 
 
 def _streets_off_decks(fits: list[RoadFit], js, ev: Evidence, rules: RuleBook, strip_factor: float) -> tuple[list[RoadFit], list[Flag]]:
@@ -364,47 +368,72 @@ def _streets_off_decks(fits: list[RoadFit], js, ev: Evidence, rules: RuleBook, s
     deck). When the shared surface is a deck (mostly class 17), the street is refit with
     that deck's sheets withheld inside the deck road's footprint; it is then completed
     under the deck from what it does see (FR-OC-1). The deck road keeps its fit.
+
+    D-186: any two roads meeting in plan under 2 m apart with no junction get the same refit.
+    Measured heights that close cannot say which is lower, so the deck is the road's whose
+    own line runs on deck returns at its height the longer way through the crossing; the
+    other is the lower road and is refit under it.
     """
     crossings, _measures, _flags = find_crossings(fits)
     by_id = {f.road.id: f for f in fits}
     linked = {frozenset((j.child, j.parent)) for j in js}
-    hits: dict[str, list[tuple[str, float]]] = {}
-    for c in crossings:
-        if abs(c.dz_m) >= DECK_SHARE_DZ_M or frozenset((c.upper_road, c.lower_road)) in linked:
-            continue
-        pair = [(by_id[c.upper_road], c.upper_s), (by_id[c.lower_road], c.lower_s)]
-        core = [(f, s) for f, s in pair if f.road.kind != "crossing_street"]
-        street = [f for f, _s in pair if f.road.kind == "crossing_street"]
-        if len(core) == 1 and len(street) == 1:
-            hits.setdefault(street[0].road.id, []).append((core[0][0].road.id, core[0][1]))
-    if not hits:
-        return fits, []
     lay = ev.layers
     centers = lay.center_xy()
     point_cells = lay.point_layer
+
+    def deck_cells(deck_id: str, s_d: float) -> np.ndarray | None:
+        """Cells of the road's own surface (inside its footprint, at its height), when that surface is a deck near ``s_d``."""
+        cf = by_id[deck_id]
+        xs = cf.road.cross_section
+        half = max(max(k.value for k in xs.width_left.knots), max(k.value for k in xs.width_right.knots)) + 2.0
+        cs, cu, ok = cf.line.project(centers, max_dist=half)
+        ok &= np.isfinite(cs)
+        zc = np.full(len(lay.z), np.inf)
+        zc[ok] = np.array([cf.road.surface_z(float(a), float(b)) for a, b in zip(cs[ok], cu[ok], strict=True)])
+        cells = ok & (np.abs(lay.z - zc) <= DECK_LEVEL_M)
+        x, y = cf.road.alignment.offset_point(s_d, 0.0)
+        pts = cells[point_cells] & (np.hypot(ev.xyz[:, 0] - x, ev.xyz[:, 1] - y) <= DECK_NEAR_M)
+        if pts.sum() < 10 or float(np.mean(ev.classification[pts] == DECK_CLASS)) < DECK_SHARE_FRACTION:
+            return None
+        return cells
+
+    deck_xyz = ev.xyz[ev.classification == DECK_CLASS]
+    tree = cKDTree(deck_xyz[:, :2]) if len(deck_xyz) else None
+
+    def deck_run(road_id: str, s0: float) -> float:
+        """Length of the road's own line, through ``s0``, standing on deck returns at its own height."""
+        road = by_id[road_id].road
+        run = 0.0
+        for step in (DECK_RUN_STEP_M, -DECK_RUN_STEP_M):
+            s = s0
+            while 0.0 <= s <= road.length and abs(s - s0) <= DECK_RUN_MAX_M:
+                near = tree.query_ball_point(road.alignment.offset_point(s, 0.0), DECK_RUN_RADIUS_M)
+                if not near or np.min(np.abs(deck_xyz[near, 2] - road.profile.z(s))) > DECK_LEVEL_M:
+                    break
+                s += step
+            run += abs(s - s0)
+        return run
+
+    hits: dict[str, list[tuple[str, np.ndarray]]] = {}
+    for c in sorted(crossings, key=lambda c: c.id):
+        if abs(c.dz_m) >= DECK_SHARE_DZ_M or frozenset((c.upper_road, c.lower_road)) in linked or tree is None:
+            continue
+        # D-186: the deck at the crossing is the road's that runs on it longer; the other is the lower road and is
+        # refit under it (D-144: a street under a viaduct). Equal runs: the lower road as measured.
+        upper, lower = (c.upper_road, c.upper_s), (c.lower_road, c.lower_s)
+        refit, (deck_id, s_d) = (upper[0], lower) if deck_run(*lower) > deck_run(*upper) else (lower[0], upper)
+        cells = deck_cells(deck_id, s_d)
+        if cells is not None:
+            hits.setdefault(refit, []).append((deck_id, cells))
+    if not hits:
+        return fits, []
     flags: list[Flag] = []
     fitted = dict(by_id)
     for sid in sorted(hits):
         mask = np.zeros(len(lay.z), dtype=bool)
-        decks = []
-        for core_id, s_c in sorted(hits[sid]):
-            cf = by_id[core_id]
-            xs = cf.road.cross_section
-            half = max(max(k.value for k in xs.width_left.knots), max(k.value for k in xs.width_right.knots)) + 2.0
-            cs, cu, ok = cf.line.project(centers, max_dist=half)
-            # The deck road's own surface: cells inside its footprint at its height (any sheet).
-            ok &= np.isfinite(cs)
-            zc = np.full(len(lay.z), np.inf)
-            zc[ok] = np.array([cf.road.surface_z(float(a), float(b)) for a, b in zip(cs[ok], cu[ok], strict=True)])
-            cells = ok & (np.abs(lay.z - zc) <= DECK_LEVEL_M)
-            x, y = cf.road.alignment.offset_point(s_c, 0.0)
-            pts = cells[point_cells] & (np.hypot(ev.xyz[:, 0] - x, ev.xyz[:, 1] - y) <= DECK_NEAR_M)
-            if pts.sum() < 10 or float(np.mean(ev.classification[pts] == DECK_CLASS)) < DECK_SHARE_FRACTION:
-                continue
+        for _deck_id, cells in hits[sid]:
             mask |= cells
-            decks.append(cf.road.name)
-        if not mask.any():
-            continue
+        decks = sorted({by_id[d].road.name for d, _cells in hits[sid]})
         old = fitted[sid]
         masked = dataclasses.replace(ev, layer_label=np.where(mask, 3, ev.layer_label), layer_prob=np.where(mask, 0.0, ev.layer_prob))
         neighbours = [Neighbour(o.seed.line, least_half_width(o.seed, rules)) for o in fits if o.road.id != sid]

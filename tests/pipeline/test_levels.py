@@ -48,6 +48,28 @@ def test_fr_vc_2_street_under_a_viaduct_is_not_fitted_onto_its_deck():
 
 
 @functools.cache
+def _ramp_under_street_bridge():
+    return S.run_scene(S.ramp_under_street_bridge())
+
+
+def test_d186_ramp_under_a_street_bridge_is_not_fitted_onto_its_deck():
+    """Bellevue link 132147575 under Northeast 10th Street: two roads crossing under 2 m apart with no
+    junction get the D-144 refit; the lower road is refit below the deck it took (D-186, FR-VC-4).
+    D-144 alone refit the street, whose own deck it is."""
+    out = _ramp_under_street_bridge()
+    assert out.error is None, out.error
+    model = out.model
+    rp = next(r for r in model.roads if r.road_class == "motorway_link")
+    st = next(r for r in model.roads if r.name == "Route 1")
+    assert any(f.code == "FR-VC-2:off_deck" and f.element_id == rp.id for f in model.flags)
+    assert not any(f.code == "FR-VC-2:off_deck" and f.element_id == st.id for f in model.flags)
+    (c,) = [c for c in model.crossings if {c.upper_road, c.lower_road} == {rp.id, st.id}]
+    assert c.upper_road == st.id and c.dz_m > 5.0, (c.id, c.dz_m)
+    for gate in ("AC-H1", "AC-H2", "AC-H3"):
+        assert out.gates[gate].passed, (gate, [v.message for v in out.gates[gate].violations][:3])
+
+
+@functools.cache
 def _crest_under_deck():
     """A street cresting under the eastbound deck (its cross street's crown), with the D-018 holdout."""
     return S.run_scene(S.viaduct(n_streets=1, skew=0.0, crest=0.3))

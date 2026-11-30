@@ -916,6 +916,20 @@ def simple_overpass(*, skew: float = 0.17, rise: float = 8.5, length: float = 40
     return finish("simple_overpass", [eb, wb, st], params={"skew": skew, "rise": rise, "length": length})
 
 
+def ramp_under_street_bridge(*, skew: float = 0.17, rise: float = 8.5, length: float = 600.0, angle: float = 0.44, ramp_length: float = 60.0, y: float = -45.0) -> Scene:
+    """A street bridge over a freeway, and a short ramp at grade crossing under that bridge ``angle`` off the street,
+    off the freeway's side: its longest visible surface is the street's deck (D-186)."""
+    eb, wb = twins(length, 0.0, "I 99", ("eb", "wb"), (_flat(length), _flat(length)))
+    h = math.pi / 2.0 + skew
+    st = street("st", "Route 1", length, h, crest_profile(length, length / 2.0, rise, length / 2.0 - 50.0, 160.0, 60.0))
+    t = y / math.sin(h)
+    cx, cy = t * math.cos(h), y
+    hr = h + angle
+    x0, y0 = cx - 0.5 * ramp_length * math.cos(hr), cy - 0.5 * ramp_length * math.sin(hr)
+    rp = _road("rp", "ramp", "motorway_link", _straight(x0, y0, hr, ramp_length), _flat(ramp_length), _section(RAMP_HALF, RAMP_HALF, 1), oneway=True, lanes=1)
+    return finish("ramp_under_street_bridge", [eb, wb, st, rp], params={"skew": skew, "angle": angle, "y": y})
+
+
 def _freeway_over(length: float, rise: float) -> Profile:
     return crest_profile(length, length / 2.0, rise, 150.0, 150.0, 100.0)
 
