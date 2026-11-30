@@ -39,6 +39,7 @@ from roader.complete import (
     side_slopes,
     split_at_structures,
 )
+from roader.complete.earthwork import CARRY_FLAG
 from roader.complete.junctions import build_junctions
 from roader.conflate.candidates import SheetCandidate, candidate_flag, unmatched_sheets
 from roader.conflate.crossings import CrossingMeasure, find_crossings
@@ -247,6 +248,11 @@ def run_pipeline(
                 slopes.extend(side_slopes(f, structures, rules, strip_factor))
             except Exception as exc:  # noqa: BLE001 - one road's earthwork never aborts the unit (FR-EX-1, D-119)
                 out.append(element_failed(f.road.id, "FR-OC-3", "no side slopes on the road", exc))
+        out.extend(
+            Flag(CARRY_FLAG, ss.id, "FR-SV-2", f"fill on {ss.road_id} {ss.side} carried to s={ss.s1:.1f} past the station where the other side's fill begins (D-176)")
+            for ss in slopes
+            if CARRY_FLAG in ss.prov.flags
+        )
 
         model = RoadModel(
             unit=unit,

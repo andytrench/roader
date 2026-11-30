@@ -142,7 +142,36 @@ def side_slopes(fit: RoadFit, structures: list[Structure], rules: RuleBook, stri
                     if not ok:
                         prov.flags.append(f"FR-RL-3:out_of_range:{rule.id}")
             out.append(SideSlope(stable_id("ss", road.id, side, round(s0, 0)), road.id, side, float(s0), float(s1), kind, float(ratio), prov))
-    return _merge_similar(out)
+    return carry_over_switches(_merge_similar(out), road.length)
+
+
+CARRY_FLAG = "L4:fill_carried_over_switch"
+
+
+def carry_over_switches(items: list[SideSlope], length: float) -> list[SideSlope]:
+    """A fill ending on one side where the other side's fill begins continues STEP_M past the switch (D-176).
+
+    With no fill across the switch on either side, the two fills meet at one centre-line
+    point and the terrain between them is a non-manifold bow-tie (FR-SV-2). The ending
+    fill takes the first STEP_M of the run after it on its side, so the two fills share the
+    centre line there; a side with no run after the switch (a deck) is left as it is.
+    """
+    tol = 1e-6
+    for ss in sorted(items, key=lambda x: (x.road_id, x.side, x.s0)):
+        if ss.kind != "fill" or ss.s1 >= length - tol:
+            continue
+        same = [x for x in items if x.road_id == ss.road_id and x.side == ss.side]
+        other = [x for x in items if x.road_id == ss.road_id and x.side != ss.side]
+        nxt = next((x for x in same if abs(x.s0 - ss.s1) < tol), None)
+        begins = any(x.kind == "fill" and abs(x.s0 - ss.s1) < tol for x in other)
+        across = any(x.kind == "fill" and x.s0 < ss.s1 - tol and x.s1 > ss.s1 - tol for x in other)
+        if nxt is None or nxt.kind == "fill" or not begins or across:
+            continue
+        reach = min(STEP_M, nxt.s1 - nxt.s0)
+        ss.s1 += reach
+        nxt.s0 += reach
+        ss.prov.flags.append(CARRY_FLAG)
+    return [x for x in items if x.s1 - x.s0 > tol]
 
 
 def _merge_similar(items: list[SideSlope]) -> list[SideSlope]:
