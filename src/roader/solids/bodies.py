@@ -121,6 +121,34 @@ def _const(value: float) -> Callable[[float], float]:
     return lambda _s: value
 
 
+def _edge_crossings(edge: Callable[[float], float], others: list[Callable[[float], float]], samples: list[float]) -> list[float]:
+    """Stations between ``samples`` where ``edge`` crosses one of ``others`` (all |u| on one side).
+
+    A per-station overhang (D-134) can take a deck edge from inside its pavement edge (a twin
+    joint, D-141) to far outside it (a SPUI deck, D-168) between two knots; the grid needs a
+    row where they meet, or the two lines swap order inside one cell (FR-SG-2).
+    """
+    out = []
+    for other in others:
+
+        def gap(s: float, other=other) -> float:
+            return edge(s) - other(s)
+
+        for a, b in pairwise(samples):
+            ga, gb = gap(a), gap(b)
+            if abs(ga) < LINE_SNAP_M or abs(gb) < LINE_SNAP_M or (ga > 0.0) == (gb > 0.0):
+                continue
+            for _ in range(60):
+                mid = 0.5 * (a + b)
+                gm = gap(mid)
+                if (gm > 0.0) == (ga > 0.0):
+                    a, ga = mid, gm
+                else:
+                    b = mid
+            out.append(0.5 * (a + b))
+    return out
+
+
 def pavement_bottom(road: Road, s: float, u: float) -> float:
     return road.surface_z(s, u) - road.cross_section.pavement_thickness(s)
 
@@ -465,6 +493,11 @@ def road_bodies(
             lines.append(ULine(f"d{side[0]}:{st.id}", edge, st.s_start, st.s_end))
             if profile is not None:
                 bps += [(k.s, PRIORITY_OTHER) for k in profile.knots if st.s_start < k.s < st.s_end]
+
+            def raw(s: float, width=width, zone=zone, deck=st.deck, side=side) -> float:
+                return max(max(width(s), zone) + deck.overhang_at(side, s), DECK_EDGE_MIN_M)
+
+            bps += [(s, PRIORITY_OTHER) for s in _edge_crossings(raw, [width, *(_const(v) for v in breaks)], sorted(set(samples)))]
             for k, u in enumerate(skew_offsets(road, st, side, min(tol, STRUCTURE_TOL_M))):
                 lines.append(ULine(f"k{side[0]}{k}:{st.id}", _const(u), st.s_start, st.s_end))
         bps += [(st.s_start, PRIORITY_STRUCTURE), (st.s_end, PRIORITY_STRUCTURE)]
