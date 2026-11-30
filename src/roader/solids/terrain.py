@@ -20,6 +20,11 @@ from roader.model.schema import TerrainPatch
 
 SNAP_M = 1e-7
 GRID_SNAP_M = 1e-4  # footprint vertices this close to a grid line (or the patch border) sit on it
+COVER_REACH_CELLS = 2.0  # pavement off the ground this close to a footprint constrains the terrain
+COVER_MIN_M2 = 1e-3
+COVER_INSET_M = 5e-3  # cover loops stay this far inside the band part's outline
+COVER_GRID_M = 2e-3
+COVER_CLEAR_M = 0.05
 
 
 class TerrainSampler:
@@ -77,16 +82,24 @@ def terrain_meshes(
     element_id: str,
     source: str,
     tol: float,
+    covers: list[list[tuple[float, float]]] | None = None,
 ) -> list[Mesh]:
     """Open L7 surface, one Mesh per edge-connected component (a CompositeSurface must be
     connected). footprints: plan loops of every ground-contact cell; ring: exact xyz of
     every footprint boundary vertex (the solid vertices at ground level). Away from the
-    footprints, grid blocks that are planar within tol / 2 merge into fans (quadtree)."""
+    footprints, grid blocks that are planar within tol / 2 merge into fans (quadtree).
+
+    covers: plan loops of pavement resting above the ground (no fill under it). A stretch of
+    it off the footprints within COVER_REACH_CELLS cells of one is re-triangulated with its
+    outline as constraint edges, vertices on the sampled ground, so terrain triangles
+    reaching from a footprint edge never span under it (FR-SV-7, FR-SG-6).
+    """
     p = sampler.patch
     nx, ny = p.nx, p.ny
     xs, ys, zg = sampler.xs, sampler.ys, sampler.z
     band = np.zeros((ny - 1, nx - 1), dtype=bool)
     region = None
+    cover = None
     sx = np.array([_snap(float(x), 0.0)[0] for x in xs])
     sy = np.array([_snap(0.0, float(y))[1] for y in ys])
 
@@ -101,6 +114,15 @@ def terrain_meshes(
         x1, y1 = np.meshgrid(sx[1:], sy[1:])
         boxes = shapely.box(x0, y0, x1, y1)
         band = shapely.intersects(buf, boxes)
+        if covers:
+            # Snap-rounded to the overlay lattice: cover outlines run within micrometres of footprint edges (Lorain).
+            loops = [Polygon([overlay(x, y) for x, y in loop]) for loop in covers]
+            free = shapely.difference(shapely.union_all([g for g in loops if g.is_valid and g.area > 0.0], grid_size=SNAP_M), fp, grid_size=SNAP_M)
+            near = [g for g in shapely.get_parts(free) if g.area > COVER_MIN_M2 and g.distance(fp) <= COVER_REACH_CELLS * p.cell_m]
+            if near:
+                cover = shapely.union_all(near)
+                # The whole stretch lies inside the band, so its outline never ends on a cell edge shared with a grid block.
+                band |= shapely.intersects(cover.buffer(0.5 * p.cell_m), boxes)
         if band.any():
             region = shapely.difference(shapely.coverage_union_all(boxes[band]), fp)
 
@@ -119,7 +141,7 @@ def terrain_meshes(
     edges = _EdgeIndex(footprints, ring, ring_index, overlay, sampler)
     if region is not None and not region.is_empty:
         for part in shapely.get_parts(region):
-            for tri in shapely.get_parts(shapely.constrained_delaunay_triangles(part)):
+            for tri in _triangles(part, cover):
                 refs = []
                 for x, y in shapely.get_coordinates(tri)[:3]:
                     kind, a, b = _lookup(float(x), float(y), ring_index, sampler)
@@ -204,6 +226,29 @@ def terrain_meshes(
         )
         for k, (_x, _y, verts, f) in enumerate(parts)
     ]
+
+
+def _triangles(part, cover) -> list:
+    """Constrained Delaunay triangles of one band part, with the cover inside it as constraint loops.
+
+    Each loop is the cover clipped to the part, inset by COVER_INSET_M and kept COVER_CLEAR_M off the
+    part's outline: no sliver where a pavement edge runs along or past a footprint edge or corner
+    (FR-SV-5), and the terrain under the pavement is the ground.
+    """
+    plain = shapely.constrained_delaunay_triangles(part)
+    if cover is None or not part.intersects(cover):
+        return list(shapely.get_parts(plain))
+    core = shapely.buffer(shapely.intersection(part, cover), -COVER_INSET_M, join_style="mitre")
+    # Where the cover meets a footprint or the band edge the loop stops COVER_CLEAR_M short of it.
+    core = shapely.difference(core, shapely.buffer(part.boundary, COVER_CLEAR_M, join_style="mitre"))
+    # On a lattice of COVER_GRID_M, with near-collinear vertices dropped: no loop edge or corner under a millimetre.
+    core = shapely.simplify(shapely.set_precision(core, COVER_GRID_M), COVER_GRID_M)
+    loops = [g for g in shapely.get_parts(core) if g.geom_type == "Polygon" and g.area > COVER_MIN_M2 and part.contains(g)]
+    if not loops:
+        return list(shapely.get_parts(plain))
+    outside = shapely.difference(part, shapely.union_all(loops))
+    pieces = [*shapely.get_parts(outside), *loops]
+    return [t for g in pieces for t in shapely.get_parts(shapely.constrained_delaunay_triangles(g))]
 
 
 def _leaves(band: np.ndarray, zg: np.ndarray, tol: float) -> list[tuple[int, int, int]]:

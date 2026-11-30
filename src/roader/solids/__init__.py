@@ -150,7 +150,7 @@ def _generate(model: RoadModel, chord_tol_m: float, profile: str, failures: list
     if sampler is not None and model.terrain is not None:
         try:
             terrain = terrain_meshes(
-                sampler, result.footprints, result.ring, model.terrain.id, model.terrain.prov.source, chord_tol_m
+                sampler, result.footprints, result.ring, model.terrain.id, model.terrain.prov.source, chord_tol_m, covers=result.covers
             )
         except Exception as exc:
             if failures is None:

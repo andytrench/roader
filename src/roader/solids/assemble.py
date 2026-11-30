@@ -124,6 +124,7 @@ class Assembly:
     raw: list[RawMesh]
     footprints: list[list[tuple[float, float]]]
     ring: list[tuple[float, float, float]]
+    covers: list[list[tuple[float, float]]] = field(default_factory=list)  # plan loops of pavement resting off the ground
 
     @property
     def meshes(self) -> list[Mesh]:
@@ -207,8 +208,11 @@ def assemble(bodies: list[Body], pv: PlanVertices, sampler: TerrainSampler | Non
     raw = [_raw(body, out, kind, edges, pv) for body, out, kind, edges in zip(bodies, faces, kinds, wall_edges, strict=True)]
 
     footprints: list[list[tuple[float, float]]] = []
+    covers: list[list[tuple[float, float]]] = []
     ground_edges: list[tuple[int, int]] = []
     for body in bodies:
+        if not body.ground and body.part == "pavement" and body.layer == "L3":
+            covers.extend([(pv.x[p], pv.y[p]) for p in cell.loop] for cell in body.cells)
         if body.ground:
             footprints.extend([(pv.x[p], pv.y[p]) for p in cell.loop] for cell in body.cells)
             ground_edges.extend(boundary_edges(body.cells))
@@ -222,7 +226,7 @@ def assemble(bodies: list[Body], pv: PlanVertices, sampler: TerrainSampler | Non
             if p not in seen:
                 seen.add(p)
                 ring.append((pv.x[p], pv.y[p], terrain[p]))
-    return Assembly(raw, footprints, ring)
+    return Assembly(raw, footprints, ring, covers)
 
 
 def _body_vertices(body: Body) -> tuple[list[int], list[int]]:

@@ -100,3 +100,64 @@ def test_d093_crossing_levels_on_a_shared_wall_keep_both_shells_closed():
     assert len(result.meshes) == 2
     for mesh in result.meshes:
         assert mc.solid_problems(mesh) == [], (mesh.id, mc.solid_problems(mesh))
+
+
+def test_fr_sv_7_terrain_under_a_pavement_beside_a_long_footprint_edge_follows_the_ground():
+    """Wright Co: a fill's 35 m end row has no vertex between its ends, so the terrain along it is
+    straight, up to 1.9 m above the ground; the triangles from it spanned under Broadway Street's
+    pavement 0.45 m away and passed through it (FR-SV-7, FR-SG-6). A pavement resting off the
+    ground near a footprint constrains the terrain: under it the terrain is the sampled ground."""
+    from roader.validate._geom import vertical_hits
+
+    nx = ny = 41
+    z = [13.0 if (x <= 12 and y >= 28) else 10.0 for y in range(ny) for x in range(nx)]
+    s = TerrainSampler(TerrainPatch(0.0, 0.0, 2.0, nx, ny, z, Provenance(Source.MEASURED, 1.0)))
+    fill = [(20.6, 60.4), (51.4, 10.6), (71.0, 10.6), (71.0, 60.4)]
+    pavement = [(4.4, 16.2), (33.3, 16.2), (33.3, 39.2), (4.4, 39.2)]  # its corner 0.35 m from the fill's long edge
+    ring = _ring(s, [fill])
+    gx, gy = np.meshgrid(np.linspace(4.5, 33.2, 60), np.linspace(16.3, 39.1, 60))
+    xy = np.column_stack([gx.ravel(), gy.ravel()])
+    ground = np.array([s(x, y) for x, y in xy])
+
+    def worst(meshes) -> float:
+        tri = np.concatenate([m.vertices[m.faces] for m in meshes])
+        pi, _ti, zh = vertical_hits(tri, xy)
+        return float(np.max(zh - ground[pi]))
+
+    assert worst(terrain_meshes(s, [fill], ring, "t", "measured", 0.01)) > 0.1  # the defect without the cover
+    meshes = terrain_meshes(s, [fill], ring, "t", "measured", 0.01, covers=[pavement])
+    assert worst(meshes) < 1e-6
+    _boundary_z_ok_off(meshes, s, fill)
+
+
+def _boundary_z_ok_off(meshes, sampler, footprint):
+    """Terrain vertices off the footprint outline lie on the sampled ground."""
+    from shapely.geometry import Point, Polygon
+
+    edge = Polygon(footprint).exterior
+    for m in meshes:
+        for x, y, zz in m.vertices:
+            if edge.distance(Point(x, y)) > 1e-6:
+                assert abs(zz - sampler(x, y)) < 1e-9
+
+
+def test_fr_sv_5_a_cover_outline_grazing_a_footprint_corner_leaves_no_sliver():
+    """Lorain: a pavement outline running within a millimetre of a footprint vertex split the
+    terrain into a zero-area face and two T-junctions. A cover split that would leave an edge or
+    a triangle height under a millimetre is not used (FR-SV-5, FR-SV-7)."""
+    from roader.validate.solid import check_solid
+
+    nx = ny = 41
+    z = [10.0 + 0.01 * x + 0.02 * y for y in range(ny) for x in range(nx)]
+    s = TerrainSampler(TerrainPatch(0.0, 0.0, 2.0, nx, ny, z, Provenance(Source.MEASURED, 1.0)))
+    rng = np.random.default_rng(1)
+    cases = []
+    for k in range(177):
+        a, y0, dy, t = rng.uniform(0, 0.4), 30.0 + rng.uniform(0, 1), rng.uniform(-1e-6, 1e-6), rng.uniform(-1e-5, 1e-5)
+        if k in (71, 176):  # covers that graze a fill corner
+            cases.append((a, y0, dy, t))
+    for a, y0, dy, t in cases:
+        fill = [(20.3, y0), (60.7, y0 + a * 40.4), (60.7, y0 + 20), (20.3, y0 + 20)]
+        cover = [(10.1, y0 - 9.9 * a + dy), (70.9, y0 + 50.6 * a + dy + t), (70.9, y0 + 50.6 * a - 6), (10.1, y0 - 9.9 * a - 6)]
+        meshes = terrain_meshes(s, [fill], _ring(s, [fill]), "t", "measured", 0.01, covers=[cover])
+        assert not [v.message for m in meshes for v in check_solid(m)]
