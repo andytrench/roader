@@ -87,16 +87,17 @@ def deck_edge(road: Road, structure: Structure, side: str, s: float) -> float:
     return max(width(s), zone) + structure.deck.overhang_at(side, s)
 
 
-def skew_knots(structures: list[Structure], umax: float, length: float = math.inf) -> list[SkewKnot]:
+def skew_knots(structures: list[Structure], umax: float, length: float = math.inf, rides: list = ()) -> list[SkewKnot]:
     """Piecewise-linear skew field t(s) for one road (structures sorted by s_start).
 
     The field is what the solids can sweep: zero at the road's ends (a station line
     there must stay on the road), changing no faster than a ramp, and flat across
     each pier cap. Where the supports' skews ask for more, the field rounds them
     toward square (D-109, generalising D-118); the model's skew_rad is left as inferred.
+    ``rides``: stretches of this road on another road's deck (``SharedSpan``); an end with a
+    skew meets that deck's edge with a row along it (D-180).
     """
-    knots: list[SkewKnot] = []
-    half: list[float] = []
+    spans = []
     for st in structures:
         supports = sorted(st.supports, key=lambda sp: (sp.station, sp.id))
         if supports:
@@ -104,19 +105,29 @@ def skew_knots(structures: list[Structure], umax: float, length: float = math.in
             t_b = math.tan(min(supports, key=lambda sp: abs(sp.station - st.s_end)).skew_rad)
         else:
             t_a = t_b = 0.0
-        pts = [SkewKnot(st.s_start, t_a, False)]
+        inner = [
+            (sp.station, math.tan(sp.skew_rad), 0.5 * sp.cap_width_m if sp.kind == "pier" else 0.0)
+            for sp in supports
+            if st.s_start + STATION_MERGE_M < sp.station < st.s_end - STATION_MERGE_M
+        ]
+        spans.append((st.s_start, st.s_end, t_a, t_b, inner, st.id))
+    spans += [(r.s_start, r.s_end, r.t_start, r.t_end, [], f"ride of {r.road_id}") for r in rides if r.t_start or r.t_end]
+    spans.sort(key=lambda x: (x[0], x[1]))
+    knots: list[SkewKnot] = []
+    half: list[float] = []
+    for s_start, s_end, t_a, t_b, inner, name in spans:
+        pts = [SkewKnot(s_start, t_a, False)]
         halves = [0.0]
-        for sp in supports:
-            if st.s_start + STATION_MERGE_M < sp.station < st.s_end - STATION_MERGE_M:
-                pts.append(SkewKnot(sp.station, math.tan(sp.skew_rad), False))
-                halves.append(0.5 * sp.cap_width_m if sp.kind == "pier" else 0.0)
-        pts.append(SkewKnot(st.s_end, t_b, False))
+        for station, t, h in inner:
+            pts.append(SkewKnot(station, t, False))
+            halves.append(h)
+        pts.append(SkewKnot(s_end, t_b, False))
         halves.append(0.0)
         if t_a != 0.0:
-            pts.insert(0, SkewKnot(st.s_start - (RAMP_FACTOR * abs(t_a) * umax + RAMP_MIN_M), 0.0, True))
+            pts.insert(0, SkewKnot(s_start - (RAMP_FACTOR * abs(t_a) * umax + RAMP_MIN_M), 0.0, True))
             halves.insert(0, 0.0)
         if t_b != 0.0:
-            pts.append(SkewKnot(st.s_end + (RAMP_FACTOR * abs(t_b) * umax + RAMP_MIN_M), 0.0, True))
+            pts.append(SkewKnot(s_end + (RAMP_FACTOR * abs(t_b) * umax + RAMP_MIN_M), 0.0, True))
             halves.append(0.0)
         if knots and pts[0].s <= knots[-1].s:
             # Ramps of neighbouring structures overlap: interpolate between their ends.
@@ -127,7 +138,7 @@ def skew_knots(structures: list[Structure], umax: float, length: float = math.in
                 pts.pop(0)
                 halves.pop(0)
             if knots and pts[0].s <= knots[-1].s:
-                raise ValueError(f"structure {st.id} overlaps the previous structure on its road")
+                raise ValueError(f"structure {name} overlaps the previous structure on its road")
         knots.extend(pts)
         half.extend(halves)
     return _sweepable(knots, half, 1.0 / (RAMP_FACTOR * umax), length)

@@ -316,9 +316,10 @@ def test_fr_cr_3_spui_decks_overlapping_a_street_deck_become_one_deck(monkeypatc
     meshes = generate(model)
     deck = _plan(_deck(meshes, street)).buffer(0.05)
     span = street.shared[0]
-    for s in np.linspace(span.s_start, span.s_end, 7):
+    for k, s in enumerate(np.linspace(span.s_start, span.s_end, 7)):
+        t = span.t_start if k == 0 else span.t_end if k == 6 else 0.0  # the span's end rows meet the deck edge skewed (D-180)
         for u in (ramp_road.cross_section.width_left(s), -ramp_road.cross_section.width_right(s)):
-            assert deck.contains(shapely.Point(ramp_road.alignment.offset_point(float(s), u)))
+            assert deck.contains(shapely.Point(ramp_road.alignment.offset_point(float(s + t * u), u)))
     parts = {street.id} | {sp.id for sp in street.supports}
     result = check_solids([m for m in meshes if m.element_id in parts])
     assert not [v for v in result.violations if v.req != "val3dity"], [v.message for v in result.violations][:3]
@@ -345,6 +346,65 @@ def test_d179_spui_decks_over_the_two_directions_below_become_one_deck(monkeypat
     assert sorted(street.crossed_roads) == sorted([eb.id, wb.id])
     assert sum(sp.kind == "abutment" for sp in street.supports) == 2
     assert [f.element_id for f in flags if f.code == "FR-CR-3:spui_deck"] == [street.id]
+
+
+def _spui_ramp_model(turn: float):
+    """The twin scene's west deck (skewed 0.4 rad) as a street, and a ramp starting on it 4 m left of its
+    centre line, turning ``turn`` away, on its own 30 m deck at the street's level (a SPUI ramp, D-168)."""
+    import tests.pipeline.twin_scene as scene
+    from roader.model.geometry import Profile, VerticalElement
+    from roader.model.schema import DeckSpec, Structure, Support
+
+    model = scene.twin_model()
+    street = model.structures[0]
+    west = model.road(street.carried_road)
+    west.road_class = "primary"
+    east_id = model.structures[1].carried_road
+    model.roads = [r for r in model.roads if r.id != east_id]
+    model.crossings = [c for c in model.crossings if c.upper_road != east_id]
+    s0 = 0.5 * (street.s_start + street.s_end)
+    x0, y0 = west.alignment.offset_point(s0, 4.0)
+    z0 = west.profile.z(s0)
+    ramp = scene._road("spui_ramp", x0, y0, scene.HEADING + turn, 120.0, Profile([VerticalElement(0.0, 120.0, z0, 0.0, 0.0, scene.TRUTH)]), 3.5, "ramp", "motorway_link")
+    sid = "st_spui_ramp"
+    supports = [Support(f"sp_{sid}_{k}", s, "abutment", 0.0, 0, 0.0, 1.2, 1.5, 98.5, scene.RULE) for k, s in (("a1", 0.0), ("a2", 30.0))]
+    ramp_st = Structure(sid, "bridge", ramp.id, 0.0, 30.0, "multi_girder", None, [], DeckSpec(scene.DEPTH, 0.22, scene.OVERHANG, scene.RULE), supports, scene.TRUTH)
+    model.roads.append(ramp)
+    model.structures = [street, ramp_st]
+    return model, street, ramp
+
+
+@pytest.mark.parametrize("turn", [0.35, 0.6])
+def test_d180_a_spui_riders_pavement_meets_the_host_deck_edge(turn):
+    """D-180 (Henderson Valle Verde): the host deck's widening reached 0.5-1.5 m past a ramp's deck
+    end onto the ramp's pavement (AC-H1). The host widens to the ramp's outline only, and the ramp's
+    own grid meets the host deck edge with a row skewed to it: no overlap and no gap."""
+    from roader.structures.shared import spui_decks
+    from roader.validate.profile import check_pair
+
+    model, street, ramp = _spui_ramp_model(turn)
+    roads = {r.id: r for r in model.roads}
+    spui_decks(model.structures, roads, model.crossings)
+    (host,) = model.structures
+    assert host is street
+    span = host.shared[0]
+    ramp = roads[span.road_id]
+    meshes = generate(model)
+    deck = next(m for m in meshes if m.id == f"{host.id}:deck")
+    pavements = [m for m in meshes if m.element_id == ramp.id and ":pavement" in m.id]
+    assert pavements
+    overlaps = [v for p in pavements for v in check_pair(deck, p)]
+    assert not overlaps, [v.message for v in overlaps][:3]
+    covered = shapely.union_all([_plan(m) for m in [deck, *pavements]]).buffer(0.02)
+    xs = ramp.cross_section
+    for s_end in (span.s_start, span.s_end):
+        if not 0.5 < s_end < ramp.length - 0.5:
+            continue
+        for s in np.linspace(s_end - 3.0, s_end + 3.0, 25):
+            for k in range(9):
+                u = -xs.width_right(s) + k * (xs.width_left(s) + xs.width_right(s)) / 8.0
+                p = shapely.Point(ramp.alignment.offset_point(float(s), u))
+                assert covered.contains(p), (round(float(s), 2), round(u, 2))
 
 
 def test_fr_cr_3_converging_motorway_decks_are_not_a_spui(monkeypatch):

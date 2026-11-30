@@ -43,6 +43,14 @@ JOINT_GAP_M = 0.02  # open longitudinal joint between twin decks; touching decks
 TWIN_MAX_OVERLAP_M = 4.0  # fitted twin pavements overlap by a fit error at most; more is two roads converging
 SPUI_MIN_OVERLAP_M2 = 1.0  # decks overlapping by more than this in plan at one level are one SPUI deck (D-168)
 SPUI_MAX_DZ_M = 1.0
+COVER_STEP_M = 0.25  # station step of a SPUI deck's widening over its riders (D-180)
+COVER_END_M = 0.05  # a knot this far past the riders' outline returns the SPUI deck to its own overhang
+COVER_THIN_M = 1e-3
+EDGE_SLOPE_MARGIN = 0.1  # a widened edge rises at most this much less steeply than its station lines
+RIDE_PROBE_M = 0.05
+RIDE_SAMPLES = 8  # points across a rider's section
+RIDE_ROW_TOL_M = 0.05  # a rider's skewed first row lies this close to the host deck edge (D-180)
+MAX_RIDE_SKEW = math.tan(math.radians(60.0))
 MOTORWAY_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link"}
 TWIN_EDGE_KEEP_M = 1.0  # a trimmed deck edge stays this far outside its road's reference line
 CLEAR_STEP_M = 0.5
@@ -464,14 +472,17 @@ def _outside_deck(st: Structure, parent: Road, child: Road, a: float, b: float) 
     return worst
 
 
-def _plan(road: Road, st: Structure, step: float = 1.0):
-    """Deck plan as built (pavement plus the per-station overhang), without the skewed end rows."""
+def _plan(road: Road, st: Structure, step: float = 1.0, floor: float = -math.inf):
+    """Deck plan as built (pavement plus the per-station overhang), without the skewed end rows.
+
+    ``floor``: least overhang; 0 keeps the whole pavement where a twin joint trimmed the deck inside it.
+    """
     import shapely
 
     xs = road.cross_section
     ss = np.append(np.arange(st.s_start, st.s_end, step), st.s_end)
-    left = [road.alignment.offset_point(float(s), xs.width_left(float(s)) + st.deck.overhang_at("left", float(s))) for s in ss]
-    right = [road.alignment.offset_point(float(s), -xs.width_right(float(s)) - st.deck.overhang_at("right", float(s))) for s in ss]
+    left = [road.alignment.offset_point(float(s), xs.width_left(float(s)) + max(st.deck.overhang_at("left", float(s)), floor)) for s in ss]
+    right = [road.alignment.offset_point(float(s), -xs.width_right(float(s)) - max(st.deck.overhang_at("right", float(s)), floor)) for s in ss]
     poly = shapely.Polygon(left + right[::-1])
     return poly if poly.is_valid else shapely.make_valid(poly)
 
@@ -520,8 +531,9 @@ def spui_decks(structures: list[Structure], roads: dict[str, Road], crossings: l
         _cover(host, roads[host.carried_road], [(roads[r.carried_road], r) for r in riders])
         for r in riders:
             road = roads[r.carried_road]
-            host.shared.append(SharedSpan(road.id, r.s_start, r.s_end))
-            road.cross_section.barriers = _clip_barriers(road.cross_section.barriers, r.s_start, r.s_end)
+            span = _ride_ends(host, roads[host.carried_road], road, r.s_start, r.s_end)
+            host.shared.append(span)
+            road.cross_section.barriers = _clip_barriers(road.cross_section.barriers, span.s_start, span.s_end)
             for c in crossings:
                 if c.structure_id == r.id:
                     c.structure_id = host.id
@@ -548,18 +560,151 @@ def _cover(host: Structure, road: Road, riders: list[tuple[Road, Structure]]) ->
     for sp in host.supports:
         if sp.kind == "abutment":
             sp.station = lo if abs(sp.station - host.s_start) <= abs(sp.station - host.s_end) else hi
-    stations = np.append(np.arange(lo, hi, TWIN_STEP_M), hi)
+    reach_at, corners = _outline_reach(road, riders)
+    stations = np.unique(np.concatenate([np.arange(lo, hi, COVER_STEP_M), [hi], corners]))
+    stations = stations[(stations >= lo) & (stations <= hi)]
     xs = road.cross_section
     for side, sign, width in (("left", 1.0, xs.width_left), ("right", -1.0, xs.width_right)):
-        values = []
-        for st_ in stations:
-            near = np.abs(s - st_) <= 2.0 * TWIN_STEP_M  # linear between knots, so each covers its neighbours' points too
-            need = max((float(v) * sign - width(float(st_)) for v in u[near]), default=-math.inf)
-            values.append((float(st_), max(host.deck.overhang_at(side, float(st_)), need)))
-        knots = [Knot(a, v, host.deck.prov) for a, v in values]
-        profile = Piecewise(knots)
+        w = [width(float(a)) for a in stations]
+        edge = [wi + max(host.deck.overhang_at(side, float(a)), reach_at(float(a), sign) - wi) for a, wi in zip(stations, w, strict=True)]
+        edge = _sweepable_edge(stations, edge, [sign * _end_slope(host, float(a)) for a in stations])
+        values = _thinned([(float(a), e - wi) for a, e, wi in zip(stations, edge, w, strict=True)])
+        profile = Piecewise([Knot(a, v, host.deck.prov) for a, v in values])
         if side == "left":
             host.deck.overhang_left_at = profile
         else:
             host.deck.overhang_right_at = profile
     host.s_start, host.s_end = lo, hi
+
+
+def _outline_reach(road: Road, riders: list[tuple[Road, Structure]]):
+    """The riders' outlines on ``road``'s stations: ``reach(s, sign)``, the farthest ``sign * u`` on
+    station ``s`` (-inf off them), and the stations of the outlines' corners plus one just past each
+    end. A rider rides over its whole pavement, so a twin joint's trim (D-134) does not narrow it."""
+    import shapely
+
+    outlines, corners = [], []
+    for rroad, r in riders:
+        poly = _plan(rroad, r, floor=0.0)
+        for g in getattr(poly, "geoms", [poly]):
+            if g.geom_type != "Polygon":
+                continue
+            s, u = (np.asarray(v, dtype=float) for v in _proj(road, list(g.exterior.coords)))
+            su = shapely.Polygon(list(zip(s, u, strict=True)))
+            outlines.append(su if su.is_valid else shapely.make_valid(su))
+            corners.extend([*s.tolist(), float(s.min()) - COVER_END_M, float(s.max()) + COVER_END_M])
+    union = shapely.union_all(outlines) if outlines else shapely.Polygon()
+    umax = 1.0 if union.is_empty else max(abs(v) for v in union.bounds[1::2]) + 1.0
+
+    def reach(s: float, sign: float) -> float:
+        cut = union.intersection(shapely.LineString([(s, -umax), (s, umax)]))
+        us = [c[1] for g in getattr(cut, "geoms", [cut]) if not g.is_empty for c in g.coords]
+        return max((sign * v for v in us), default=-math.inf)
+
+    return reach, np.asarray(corners, dtype=float)
+
+
+def _sweepable_edge(stations, edge: list[float], slope: list[float]) -> list[float]:
+    """Raise a deck edge (|u| per station) until its skewed station lines cross it once (D-180).
+
+    A line s = r + t u meets the edge once while ``slope`` (t times the side's sign) times the edge's
+    rise per metre stays below 1; where the riders' outline asks for more, the edge is widened along
+    the steepest line the grid holds, onto the rider, whose own grid meets it there (D-180)."""
+    e = list(edge)
+    for i in range(len(e) - 2, -1, -1):  # rising toward larger s
+        k = slope[i + 1]
+        if k > 0.0:
+            e[i] = max(e[i], e[i + 1] - (1.0 - EDGE_SLOPE_MARGIN) / k * (stations[i + 1] - stations[i]))
+    for i in range(1, len(e)):  # falling toward larger s
+        k = slope[i - 1]
+        if k < 0.0:
+            e[i] = max(e[i], e[i - 1] + (1.0 - EDGE_SLOPE_MARGIN) / k * (stations[i] - stations[i - 1]))
+    return e
+
+
+def _thinned(values: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Knots on a straight run between their neighbours dropped (within ``COVER_THIN_M``)."""
+    out = [values[0]]
+    for i in range(1, len(values) - 1):
+        (s0, v0), (s1, v1), (s2, v2) = out[-1], values[i], values[i + 1]
+        if abs(v1 - (v0 + (v2 - v0) * (s1 - s0) / (s2 - s0))) > COVER_THIN_M:
+            out.append(values[i])
+    out.append(values[-1])
+    return out
+
+
+def _ride_ends(host: Structure, hroad: Road, rroad: Road, a: float, b: float) -> SharedSpan:
+    """A SPUI rider's stretch on the widened host deck and its station-line skew at each end (D-180).
+
+    Each end runs on from the rider's own deck end while its centre line stays on the host deck; there
+    its first own row is drawn along the host deck edge (or the host's skewed end row) it meets."""
+    xs = hroad.cross_section
+    ta, tb = _end_slope(host, host.s_start), _end_slope(host, host.s_end)
+
+    def edge(sign: float, s: float) -> float:
+        side = "left" if sign > 0 else "right"
+        return (xs.width_left if sign > 0 else xs.width_right)(s) + host.deck.overhang_at(side, s)
+
+    def on_deck(s: float) -> bool:
+        hs, hu = _proj1(hroad, rroad.alignment.offset_point(s, 0.0))
+        return host.s_start + ta * hu <= hs <= host.s_end + tb * hu and abs(hu) <= edge(1.0 if hu >= 0.0 else -1.0, hs)
+
+    def run_on(s: float, toward: float, limit: float) -> float:
+        if not on_deck(s - toward * RIDE_PROBE_M):
+            return s
+        lo, hi = s, s
+        while on_deck(hi):
+            lo, hi = hi, hi + toward * RIDE_PROBE_M
+            if (hi - limit) * toward >= 0.0:
+                return limit
+        for _ in range(40):
+            mid = 0.5 * (lo + hi)
+            lo, hi = (mid, hi) if on_deck(mid) else (lo, mid)
+        return lo
+
+    def skew(s: float) -> float:
+        if s <= 0.0 or s >= rroad.length:
+            return 0.0
+        hs, hu = _proj1(hroad, rroad.alignment.offset_point(s, 0.0))
+        sign = 1.0 if hu >= 0.0 else -1.0
+        _hx, _hy, hh, _k = hroad.alignment.evaluate(hs)
+        ht, hn = np.array([math.cos(hh), math.sin(hh)]), np.array([-math.sin(hh), math.cos(hh)])
+        if abs(hs - (host.s_end + tb * hu)) < RIDE_PROBE_M:
+            line = tb * ht + hn
+        elif abs(hs - (host.s_start + ta * hu)) < RIDE_PROBE_M:
+            line = ta * ht + hn
+        else:
+            slope = (edge(sign, hs + RIDE_PROBE_M) - edge(sign, hs - RIDE_PROBE_M)) / (2.0 * RIDE_PROBE_M)
+            line = ht + sign * slope * hn
+        _x, _y, rh, _k = rroad.alignment.evaluate(s)
+        rt, rn = np.array([math.cos(rh), math.sin(rh)]), np.array([-math.sin(rh), math.cos(rh)])
+        across = float(line @ rn)
+        if abs(across) < 1e-9:
+            return 0.0
+        return float(np.clip(float(line @ rt) / across, -MAX_RIDE_SKEW, MAX_RIDE_SKEW))
+
+    def along_edge(s: float, t: float) -> bool:
+        """Whether the rider's row at ``s`` skewed by ``t`` lies on the host deck's boundary across its whole section."""
+        rxs = rroad.cross_section
+        wl, wr = rxs.width_left(s), rxs.width_right(s)
+        for k in range(RIDE_SAMPLES + 1):
+            u = -wr + k * (wl + wr) / RIDE_SAMPLES
+            sr = min(max(s + t * u, 0.0), rroad.length)
+            hs, hu = _proj1(hroad, rroad.alignment.offset_point(sr, u))
+            sign = 1.0 if hu >= 0.0 else -1.0
+            e = edge(sign, hs)
+            on_side = abs(abs(hu) - e) <= RIDE_ROW_TOL_M and host.s_start + ta * hu - RIDE_ROW_TOL_M <= hs <= host.s_end + tb * hu + RIDE_ROW_TOL_M
+            on_end = min(abs(hs - host.s_end - tb * hu), abs(hs - host.s_start - ta * hu)) <= RIDE_ROW_TOL_M and abs(hu) <= e + RIDE_ROW_TOL_M
+            if not (on_side or on_end):
+                return False
+        return True
+
+    ends = []
+    for own, toward, limit in ((a, -1.0, 0.0), (b, 1.0, rroad.length)):
+        s = run_on(own, toward, limit)
+        t = skew(s) if s != own else 0.0
+        if s != own and 0.0 < s < rroad.length and not along_edge(s, t):
+            s, t = own, 0.0  # the deck edge runs alongside the rider, not across it: no row can follow it
+        ends.append((s, t))
+    (s0, t0), (s1, t1) = ends
+    return SharedSpan(rroad.id, s0, s1, t0, t1)

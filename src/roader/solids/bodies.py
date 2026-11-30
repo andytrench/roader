@@ -55,6 +55,7 @@ MIN_FILL_M = 1e-3
 FOLD_LIMIT = 0.1  # a u-line on the inside of a curve keeps 1 - k u at least this (D-142); twice the grid's FOLD_MARGIN
 DECK_EDGE_MIN_M = 0.5  # a deck edge stays this far from its road's centre line (D-141)
 LINE_SNAP_M = 5e-3  # a deck edge closer than this to another line on its side takes that line (D-158)
+EDGE_ROW_ITER = 4  # fixed-point steps for the station line through a deck edge knot
 TOE_SKEW_RATE = 0.5  # |t| times a toe's along-road rate stays under this on skewed station lines (D-156)
 TOE_SAMPLE_M = 0.5
 TOE_EDGE_M = 0.1  # a pulled-in toe stays this far past the pavement edge
@@ -146,6 +147,33 @@ def _edge_crossings(edge: Callable[[float], float], others: list[Callable[[float
                 else:
                     b = mid
             out.append(0.5 * (a + b))
+    return out
+
+
+def _edge_knot_rows(structures: list[Structure], lines: list[ULine], knots: list) -> list[tuple[float, int]]:
+    """Breakpoints whose skewed station lines pass through the knots of a SPUI deck's widened edge (D-180).
+
+    A row s0 crosses the edge at station s0 + t u, and between rows the mesh edge is straight, so a
+    row through each knot keeps the widening to the riders' outline instead of cutting its corners.
+    """
+    funcs = {line.key: line.func for line in lines}
+    out = []
+    for st in structures:
+        if not st.shared:
+            continue
+        for side, profile in (("left", st.deck.overhang_left_at), ("right", st.deck.overhang_right_at)):
+            func = funcs.get(f"d{side[0]}:{st.id}")
+            if profile is None or func is None:
+                continue
+            for k in profile.knots:
+                if not st.s_start < k.s < st.s_end:
+                    continue
+                u = func(k.s)
+                s0 = k.s
+                for _ in range(EDGE_ROW_ITER):
+                    s0 = k.s - skew_at(knots, s0) * u
+                if abs(s0 - k.s) > STATION_MERGE_M:
+                    out.append((s0, PRIORITY_OTHER))
     return out
 
 
@@ -569,8 +597,8 @@ def road_bodies(
                 side = 1.0 if u >= 0.0 else -1.0
                 near[side] = max(near[side], abs(u))
         return 1.25 * near[1.0] + 1.0, 1.25 * near[-1.0] + 1.0
-    knots = skew_knots(structures, umax)
-    base = merge_breakpoints(bps + [(k.s, PRIORITY_OTHER) for k in knots if k.ramp], length)
+    knots = skew_knots(structures, umax, rides=[sh for st in model.structures for sh in st.shared if sh.road_id == road.id])
+    base = merge_breakpoints(bps + [(k.s, PRIORITY_OTHER) for k in knots if k.ramp] + _edge_knot_rows(structures, lines, knots), length)
     sweep = stations(road, base, tol, umax, knots, spans, sides)
     station_lines, flags = _skew_field(road, structures, lines, knots, sweep, umax, base, sides, toe_limited=tier >= 2)
     if tier >= 2 and not flags:

@@ -276,6 +276,9 @@ class SharedSpan:
     road_id: str
     s_start: float
     s_end: float
+    # ds/du of the riding road's station line at each end, along the host deck edge it meets there (D-180).
+    t_start: float = 0.0
+    t_end: float = 0.0
 
 
 @dataclass
