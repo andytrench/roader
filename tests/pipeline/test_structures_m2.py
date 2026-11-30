@@ -665,6 +665,26 @@ def test_d185_ramp_leaving_the_deck_sideways_inside_its_dropped_run_gets_the_res
     assert any(f.code == "FR-CR-3:left_deck_sideways" and f.element_id == ramp.id for f in flags)
 
 
+def test_d185_barriers_measured_on_a_restored_run_are_its_parapets():
+    """Bellevue links 103757285, 557619991: barriers measured on a run dropped for riding a deck were
+    guardrails standing inside the pavement edge; restored as a deck (D-185) they crossed its edge
+    line (FR-EX-1). On the deck they are parapets, as when measured on one (FR-RD-4)."""
+    import dataclasses
+
+    from roader.pipeline import _restored_barriers
+
+    model = twin_model()
+    st = model.structures[0]
+    road = model.road(st.carried_road)
+    (b,) = [b for b in road.cross_section.barriers if b.side == "right"][:1]
+    mid = 0.5 * (st.s_start + st.s_end)
+    on = dataclasses.replace(b, id="on", kind="jersey", s0=mid - 5.0, s1=mid + 5.0)
+    off = dataclasses.replace(b, id="off", kind="guardrail", s0=st.s_end + 20.0, s1=st.s_end + 40.0)
+    _restored_barriers([on, off], st)
+    assert on.kind == "parapet" and "FR-CR-3:parapet_on_restored_deck" in on.prov.flags
+    assert off.kind == "guardrail"
+
+
 def test_d185_restored_run_has_no_abutment_at_the_open_joint_off_the_parent_deck():
     """The ramp is elevated where it leaves the parent's deck: an open joint, as at an open end (D-167)."""
     from roader.structures.infer import open_joint

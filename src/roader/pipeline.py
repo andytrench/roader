@@ -228,7 +228,7 @@ def run_pipeline(
         structures = []
         joined = joined_ends(roads, links)
 
-        def build(e) -> Structure | None:
+        def build(e, restored: bool = False) -> Structure | None:
             try:
                 res = infer_structure(e, by_id[e.road_id], crossings, by_id, ev, rules, drops[e.road_id], barriers[e.road_id], hold=hold.get(e.road_id))
                 run = _run_to_unit_edge(e, extents, roads[e.road_id], res.structure.deck.depth_m, drops[e.road_id], joined)
@@ -247,6 +247,8 @@ def run_pipeline(
                 res.structure.prov.confidence = 0.3
             structures.append(res.structure)
             out.extend(res.flags)
+            if restored:
+                _restored_barriers(barriers[e.road_id], res.structure)
             filled = parapet_fill(by_id[e.road_id].road, res.structure, barriers[e.road_id], rules)
             barriers[e.road_id].extend(filled)
             return res.structure
@@ -263,7 +265,7 @@ def run_pipeline(
         restored: list = []
         out.extend(attach_shared(structures, shares, roads, barriers, crossings, restored))
         for e, joint in restored:
-            st = build(e)
+            st = build(e, restored=True)
             if st is not None:
                 out.extend(open_joint(st, joint))
                 finish(by_id[e.road_id].road)
@@ -605,6 +607,16 @@ def _clip_parapets(barriers, structures) -> None:
                 if abs(b.s1 - st.s_end) < 2.0:
                     b.s1 = st.s_end
                 break
+
+
+def _restored_barriers(barriers, structure) -> None:
+    """D-185: barriers measured on a run restored as a deck stand on it, so they are its parapets,
+    as when measured on a deck (midpoint within 2 m of the span; curbs stay curbs)."""
+    for b in barriers:
+        if b.kind in ("parapet", "curb") or not structure.s_start - 2.0 <= 0.5 * (b.s0 + b.s1) <= structure.s_end + 2.0:
+            continue
+        b.kind = "parapet"
+        b.prov.flags.append("FR-CR-3:parapet_on_restored_deck")
 
 
 def _parapets_outside_pavement(road, barriers) -> None:
