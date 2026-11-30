@@ -9,9 +9,10 @@ For each site in tests/sites.yaml that is not shortlisted (or one given by --sit
 
 The sha256 of each file goes to data/fixtures/<site_id>/manifest.json and back
 into tests/sites.yaml (lidar_sha256, vector_sha256). Existing files are kept
-unless --force.
+unless --force. --sites reads and pins another file of the same layout instead
+(for example tests/sites_demo.yaml).
 
-    python scripts/fetch_fixtures.py [--site ID] [--force]
+    python scripts/fetch_fixtures.py [--sites FILE] [--site ID] [--force]
 """
 
 from __future__ import annotations
@@ -115,9 +116,9 @@ def fetch_osm(site: dict, dest: Path) -> dict:
     return {"source": url, "query": query, "osm_base": doc.get("osm3s", {}).get("timestamp_osm_base", "")}
 
 
-def pin_hashes(site_id: str, lidar_sha: str, vector_sha: str) -> None:
+def pin_hashes(site_id: str, lidar_sha: str, vector_sha: str, sites_path: Path = SITES) -> None:
     """Rewrite the two hash lines inside the site's block of sites.yaml, keeping comments."""
-    lines = SITES.read_text().splitlines(keepends=True)
+    lines = sites_path.read_text().splitlines(keepends=True)
     start = next(i for i, line in enumerate(lines) if re.match(rf"\s*- id: {re.escape(site_id)}\s*$", line))
     end = next((i for i in range(start + 1, len(lines)) if re.match(r"\s*- id: ", lines[i])), len(lines))
     for i in range(start, end):
@@ -125,7 +126,7 @@ def pin_hashes(site_id: str, lidar_sha: str, vector_sha: str) -> None:
             match = re.match(rf"(\s*){key}:", lines[i])
             if match:
                 lines[i] = f'{match.group(1)}{key}: "{value}"\n'
-    SITES.write_text("".join(lines))
+    sites_path.write_text("".join(lines))
 
 
 def describe(site: dict, name: str) -> str:
@@ -135,7 +136,7 @@ def describe(site: dict, name: str) -> str:
     return overpass_query(site["aoi_lonlat"])
 
 
-def fetch_site(site: dict, force: bool) -> None:
+def fetch_site(site: dict, force: bool, sites_path: Path = SITES) -> None:
     out = FIXTURES / site["id"]
     out.mkdir(parents=True, exist_ok=True)
     manifest_path = out / "manifest.json"
@@ -157,15 +158,17 @@ def fetch_site(site: dict, force: bool) -> None:
         manifest["aoi_lonlat"] = site["aoi_lonlat"]
         manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
         print(f"  {name}: {entry['bytes']} bytes sha256 {entry['sha256']}", flush=True)
-    pin_hashes(site["id"], manifest["files"]["lidar.laz"]["sha256"], manifest["files"]["osm.json"]["sha256"])
+    pin_hashes(site["id"], manifest["files"]["lidar.laz"]["sha256"], manifest["files"]["osm.json"]["sha256"], sites_path)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--sites", type=Path, default=SITES, help="sites file (default tests/sites.yaml)")
     parser.add_argument("--site", help="only this site id")
     parser.add_argument("--force", action="store_true", help="re-download existing files")
     args = parser.parse_args(argv)
-    sites = yaml.safe_load(SITES.read_text())["sites"]
+    sites_path = args.sites.resolve()
+    sites = yaml.safe_load(sites_path.read_text())["sites"]
     if args.site:
         sites = [s for s in sites if s["id"] == args.site]
         if not sites:
@@ -173,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         sites = [s for s in sites if s.get("status") != "shortlisted"]
     for site in sites:
-        fetch_site(site, args.force)
+        fetch_site(site, args.force, sites_path)
     return 0
 
 

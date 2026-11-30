@@ -1,0 +1,20 @@
+# Demo unit: I-93 / US 1 / MA 3 and ramps at South Bay, Boston, MA (tests/sites_demo.yaml).
+# Hashes are the pins written by scripts/fetch_fixtures.py (FR-PL-3, D-008).
+
+[unit]
+site_id = "boston_southbay_i93"
+aoi_lonlat = [-71.08315, 42.34194, -71.05764, 42.34904]
+imagery_enabled = false
+
+[lidar]
+path = "data/fixtures/boston_southbay_i93/lidar.laz"
+name = "MA_CentralEastern_1_2021"
+year = 2021
+quality_level = "QL1"
+sha256 = "7153ca94b18ec9865151f8f56caeb003e4a40c31c00effeb1d00054c246ac73b"
+
+[vectors.osm]
+enabled = true
+path = "data/fixtures/boston_southbay_i93/osm.json"
+license = "ODbL-1.0"
+sha256 = "c9bf690bc7a1e4aea54ae8d79a372807d2674c7a72e80ec613f9c3f9637d77fa"

@@ -1,0 +1,117 @@
+# Demo units: freeway stretches crossed by three microwave paths in Boston, MA,
+# built for an external viewer that places the exported meshes.glb. They are not
+# spec section 9 test sites or catalogue sites, so they live outside tests/sites.yaml
+# (whose class and milestone checks they would break) and run_catalogue.py does not
+# pick them up.
+#
+# Same layout as tests/sites.yaml. Fetch and pin with
+#   python scripts/fetch_fixtures.py --sites tests/sites_demo.yaml
+# which writes the hashes back into this file; never edit a hash by hand.
+#
+# Each AOI is the bbox of the points where the path's straight line (A to Z, WGS84)
+# crosses an OSM motorway, motorway_link, trunk or trunk_link way, padded 250 m.
+# None of these units has an AC-H2 crossing reference yet, so AC-H2 fails and they
+# are held until one is drafted and reviewed.
+
+sites:
+  - id: boston_southbay_i93
+    class: demo
+    milestone: demo
+    description: >-
+      I-93 / US 1 / MA 3 (John F. Fitzgerald Expressway) and its ramps at South Bay,
+      Boston, where the expressway and ramps cross over each other at layers 2 and 3
+      above ramps in tunnel (layer -1), plus a Mass Pike (I-90) ramp near the
+      Prudential at the west edge. Path: A (-71.029472, 42.339639) to Z (-71.0825,
+      42.347222). The path crosses the I-93 bundle between lon -71.0607 and -71.0618
+      and a single ramp at -71.0801; the AOI spans both.
+    aoi_lonlat: [-71.08315, 42.34194, -71.05764, 42.34904]
+    crossing_lonlat: [-71.0612, 42.3442]
+    lidar:
+      project: MA_CentralEastern_1_2021
+      ept: https://s3-us-west-2.amazonaws.com/usgs-lidar-public/MA_CentralEastern_1_2021/ept.json
+      year: 2021
+      quality_level: QL1
+      horizontal_crs: EPSG:3857
+      vertical_crs: NAVD88 (assumed; not declared in the EPT/LAS header)
+    vectors:
+      source: osm
+      license: ODbL-1.0
+      path: data/fixtures/boston_southbay_i93/osm.json
+    lidar_path: data/fixtures/boston_southbay_i93/lidar.laz
+    lidar_sha256: "7153ca94b18ec9865151f8f56caeb003e4a40c31c00effeb1d00054c246ac73b"
+    vector_sha256: "c9bf690bc7a1e4aea54ae8d79a372807d2674c7a72e80ec613f9c3f9637d77fa"
+
+  - id: boston_leverett_i93
+    class: demo
+    milestone: demo
+    description: >-
+      I-93 / US 1, the Leverett Connector and the Leverett Circle Connector between
+      the Zakim Bridge (cable-stayed) and North Station, Boston, with MA 3 ramps in
+      tunnel (layer -1) and bridges at layers 1 to 3. Path: A (-71.058417, 42.3585)
+      to Z (-71.072111, 42.380056). Crossings between lat 42.3664 and 42.3721.
+    aoi_lonlat: [-71.07014, 42.36421, -71.06037, 42.37432]
+    crossing_lonlat: [-71.0652, 42.3693]
+    lidar:
+      project: MA_CentralEastern_1_2021
+      ept: https://s3-us-west-2.amazonaws.com/usgs-lidar-public/MA_CentralEastern_1_2021/ept.json
+      year: 2021
+      quality_level: QL1
+      horizontal_crs: EPSG:3857
+      vertical_crs: NAVD88 (assumed; not declared in the EPT/LAS header)
+    vectors:
+      source: osm
+      license: ODbL-1.0
+      path: data/fixtures/boston_leverett_i93/osm.json
+    lidar_path: data/fixtures/boston_leverett_i93/lidar.laz
+    lidar_sha256: "6d520c87c395c41495771bb90a878c80465c75b36837abd1968ae641f50abbf9"
+    vector_sha256: "39ebf13b895a0fc13ed131454cffc2afa9d968e3ec9a9758c7c5de1074f40421"
+
+  - id: boston_charlestown_i93
+    class: demo
+    milestone: demo
+    description: >-
+      South crossing cluster of the path A (-71.073028, 42.370028) to Z (-71.039722,
+      42.409444): the Leverett Connector at grade and the I-93 viaduct with a ramp
+      (layers 2 and 3) near Charlestown / Sullivan Square approach, Boston. Crossings
+      between lon -71.0703 and -71.0700, lat 42.3732 to 42.3737.
+    aoi_lonlat: [-71.07336, 42.37098, -71.06692, 42.37591]
+    crossing_lonlat: [-71.0701, 42.3735]
+    lidar:
+      project: MA_CentralEastern_1_2021
+      ept: https://s3-us-west-2.amazonaws.com/usgs-lidar-public/MA_CentralEastern_1_2021/ept.json
+      year: 2021
+      quality_level: QL1
+      horizontal_crs: EPSG:3857
+      vertical_crs: NAVD88 (assumed; not declared in the EPT/LAS header)
+    vectors:
+      source: osm
+      license: ODbL-1.0
+      path: data/fixtures/boston_charlestown_i93/osm.json
+    lidar_path: data/fixtures/boston_charlestown_i93/lidar.laz
+    lidar_sha256: "e38ad5d157bbc662e254392c0895db3f007fe51c26dd739477cbfd6249b36132"
+    vector_sha256: "f791385cec872706cf732187edcba737101d970125a601f90e30078cd358cc43"
+
+  - id: boston_everett_rt16
+    class: demo
+    milestone: demo
+    description: >-
+      North crossing cluster of the same path: MA 16 (Revere Beach Parkway), Everett,
+      crossed at lon -71.0458, lat 42.4022. MA 16 here is an at-grade trunk without
+      motorroad or expressway tags, so it is not limited-access (roader.io.in_scope)
+      and the unit has no in-scope road.
+    aoi_lonlat: [-71.0489, 42.39994, -71.0427, 42.40458]
+    crossing_lonlat: [-71.0458, 42.4022]
+    lidar:
+      project: MA_CentralEastern_1_2021
+      ept: https://s3-us-west-2.amazonaws.com/usgs-lidar-public/MA_CentralEastern_1_2021/ept.json
+      year: 2021
+      quality_level: QL1
+      horizontal_crs: EPSG:3857
+      vertical_crs: NAVD88 (assumed; not declared in the EPT/LAS header)
+    vectors:
+      source: osm
+      license: ODbL-1.0
+      path: data/fixtures/boston_everett_rt16/osm.json
+    lidar_path: data/fixtures/boston_everett_rt16/lidar.laz
+    lidar_sha256: "f3c9ab1c5aad99cdbdd34e738c34b986782d7dbd354989ccfca41dbee14d32c4"
+    vector_sha256: "74dcc63c3c7b02abcc75ccaacb0905ad9de6daf3bc480eaf6ca9ca0ca16ea780"

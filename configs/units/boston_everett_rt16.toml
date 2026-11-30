@@ -1,0 +1,20 @@
+# Demo unit: MA 16 (Revere Beach Parkway), Everett, MA (tests/sites_demo.yaml).
+# Hashes are the pins written by scripts/fetch_fixtures.py (FR-PL-3, D-008).
+
+[unit]
+site_id = "boston_everett_rt16"
+aoi_lonlat = [-71.0489, 42.39994, -71.0427, 42.40458]
+imagery_enabled = false
+
+[lidar]
+path = "data/fixtures/boston_everett_rt16/lidar.laz"
+name = "MA_CentralEastern_1_2021"
+year = 2021
+quality_level = "QL1"
+sha256 = "f3c9ab1c5aad99cdbdd34e738c34b986782d7dbd354989ccfca41dbee14d32c4"
+
+[vectors.osm]
+enabled = true
+path = "data/fixtures/boston_everett_rt16/osm.json"
+license = "ODbL-1.0"
+sha256 = "74dcc63c3c7b02abcc75ccaacb0905ad9de6daf3bc480eaf6ca9ca0ca16ea780"
