@@ -477,9 +477,10 @@ def _plan(road: Road, st: Structure, step: float = 1.0):
 
 
 def spui_decks(structures: list[Structure], roads: dict[str, Road], crossings: list[Crossing]) -> list[Flag]:
-    """D-168: decks still overlapping at one level over a common lower road, one of them carrying a
-    street (a SPUI), become one deck: the street's. It is lengthened and widened station by station
-    (D-134) over the others, which ride it as shared spans; their own decks and abutments go.
+    """D-168: decks still overlapping at one level, one of them carrying a street (a SPUI), become one
+    deck: the street's, even when they cross different lower roads such as the two directions of a
+    divided highway (D-179). It is lengthened and widened station by station (D-134) over the others,
+    which ride it as shared spans; their own decks and abutments go.
 
     Twin joints run first, so overlapping freeway and ramp decks only (D-105, D-134) are left alone.
     """
@@ -495,7 +496,7 @@ def spui_decks(structures: list[Structure], roads: dict[str, Road], crossings: l
     ordered = sorted((st for st in structures if st.id in boxes), key=lambda st: st.id)
     for i, a in enumerate(ordered):
         for b in ordered[i + 1 :]:
-            if a.carried_road == b.carried_road or not set(a.crossed_roads) & set(b.crossed_roads) or _apart(boxes[a.id], boxes[b.id], 0.0):
+            if a.carried_road == b.carried_road or _apart(boxes[a.id], boxes[b.id], 0.0):
                 continue
             inter = plans[a.id].intersection(plans[b.id])
             if inter.area < SPUI_MIN_OVERLAP_M2:

@@ -325,6 +325,28 @@ def test_fr_cr_3_spui_decks_overlapping_a_street_deck_become_one_deck(monkeypatc
     assert check_voids(model, meshes).passed
 
 
+def test_d179_spui_decks_over_the_two_directions_below_become_one_deck(monkeypatch):
+    """D-179 (Henderson Valle Verde): the street's deck over I-215 WB and a ramp deck over I-215 EB
+    met in the median at one level; their abutments stood in each other and in both decks (AC-H1)."""
+    import tests.pipeline.twin_scene as scene
+    from roader.structures.shared import spui_decks
+
+    monkeypatch.setattr(scene, "CENTRE_GAP", 6.0)
+    model = scene.twin_model(converge=0.05)
+    street, ramp_st = model.structures
+    eb, wb = (r for r in model.roads if r.kind == "mainline" and r.id not in (street.carried_road, ramp_st.carried_road))
+    street.crossed_roads, ramp_st.crossed_roads = [wb.id], [eb.id]
+    model.road(street.carried_road).road_class = "primary"
+    roads = {r.id: r for r in model.roads}
+    twin_joints(model.structures, roads, model.crossings)
+    flags = spui_decks(model.structures, roads, model.crossings)
+    assert [st.id for st in model.structures] == [street.id]
+    assert [sh.road_id for sh in street.shared] == [ramp_st.carried_road]
+    assert sorted(street.crossed_roads) == sorted([eb.id, wb.id])
+    assert sum(sp.kind == "abutment" for sp in street.supports) == 2
+    assert [f.element_id for f in flags if f.code == "FR-CR-3:spui_deck"] == [street.id]
+
+
 def test_fr_cr_3_converging_motorway_decks_are_not_a_spui(monkeypatch):
     import tests.pipeline.twin_scene as scene
     from roader.structures.shared import spui_decks
