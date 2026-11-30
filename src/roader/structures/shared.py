@@ -48,6 +48,7 @@ COVER_END_M = 0.05  # a knot this far past the riders' outline returns the SPUI 
 COVER_THIN_M = 1e-3
 EDGE_SLOPE_MARGIN = 0.1  # a widened edge rises at most this much less steeply than its station lines
 RIDE_PROBE_M = 0.05
+PAST_END_REACH_M = 500.0  # size of the half-planes cut off past a SPUI host road's ends
 RIDE_SAMPLES = 8  # points across a rider's section
 RIDE_ROW_TOL_M = 0.05  # a rider's skewed first row lies this close to the host deck edge (D-180)
 MAX_RIDE_SKEW = math.tan(math.radians(60.0))
@@ -605,10 +606,13 @@ def _outline_reach(road: Road, riders: list[tuple[Road, Structure]]):
     import shapely
 
     outlines, corners = [], []
+    beyond = _past_ends(road)
     for rroad, r in riders:
         poly = _plan(rroad, r, floor=0.0)
+        if not beyond.is_empty:
+            poly = poly.difference(beyond)  # past an end the projection clamps onto the end row: no widening there
         for g in getattr(poly, "geoms", [poly]):
-            if g.geom_type != "Polygon":
+            if g.geom_type != "Polygon" or g.is_empty:
                 continue
             s, u = (np.asarray(v, dtype=float) for v in _proj(road, list(g.exterior.coords)))
             su = shapely.Polygon(list(zip(s, u, strict=True)))
@@ -623,6 +627,21 @@ def _outline_reach(road: Road, riders: list[tuple[Road, Structure]]):
         return max((sign * v for v in us), default=-math.inf)
 
     return reach, np.asarray(corners, dtype=float)
+
+
+def _past_ends(road: Road):
+    """Plan half-planes beyond the road's two ends, square to it there."""
+    import shapely
+
+    out = []
+    for s, out_dir in ((0.0, -1.0), (road.length, 1.0)):
+        x, y, h, _k = road.alignment.evaluate(s)
+        t = np.array([math.cos(h), math.sin(h)]) * out_dir
+        n = np.array([-t[1], t[0]])
+        p = np.array([x, y])
+        far = PAST_END_REACH_M
+        out.append(shapely.Polygon([p + n * far, p + n * far + t * far, p - n * far + t * far, p - n * far]))
+    return shapely.union_all(out)
 
 
 def _sweepable_edge(stations, edge: list[float], slope: list[float]) -> list[float]:

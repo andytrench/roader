@@ -439,6 +439,34 @@ def test_d180_a_spui_riders_pavement_meets_the_host_deck_edge(turn):
                 assert covered.contains(p), (round(float(s), 2), round(u, 2))
 
 
+def test_d180_a_rider_past_the_host_roads_end_does_not_widen_its_end_row():
+    """Henderson North Valle Verde (D-181 snapped the SPUI joint): a rider deck running on past the
+    host road's end projected onto the host's end row, widening it by 13 m in 3 mm; the deck edge
+    crossed the pavement edge inside the end cell and the road was dropped (FR-EX-1)."""
+    import tests.pipeline.twin_scene as scene
+    from roader.model.geometry import Profile, VerticalElement
+    from roader.model.schema import DeckSpec, Structure, Support
+    from roader.structures.shared import _cover
+
+    flat = Profile([VerticalElement(0.0, 200.0, 105.0, 0.0, 0.0, scene.TRUTH)])
+    host_road = scene._road("host", 0.0, 0.0, 0.0, 50.0, flat, 6.0, "crossing_street", "primary")
+    x0, y0 = host_road.alignment.offset_point(45.0, 0.0)
+    rider_road = scene._road("rider", x0, y0, 0.6, 60.0, flat, 3.5, "ramp", "motorway_link")
+
+    def deck(road, a, b, sid):
+        sups = [Support(f"sp_{sid}_{k}", s, "abutment", 0.0, 0, 0.0, 1.2, 1.5, 98.5, scene.RULE) for k, s in (("a1", a), ("a2", b))]
+        return Structure(sid, "bridge", road.id, a, b, "multi_girder", None, [], DeckSpec(scene.DEPTH, 0.22, scene.OVERHANG, scene.RULE), sups, scene.TRUTH)
+
+    host, rider = deck(host_road, 10.0, 50.0, "st_host"), deck(rider_road, 0.0, 40.0, "st_rider")
+    x1, y1 = host_road.alignment.offset_point(50.0, 0.0)
+    beyond_road = scene._road("beyond", x1 + 10.0, y1, 0.0, 40.0, flat, 3.5, "ramp", "motorway_link")
+    beyond = deck(beyond_road, 0.0, 30.0, "st_beyond")  # wholly past the host road's end
+    _cover(host, host_road, [(rider_road, rider), (beyond_road, beyond)])
+    for side in ("left", "right"):
+        before, at_end = host.deck.overhang_at(side, 49.0), host.deck.overhang_at(side, 50.0)
+        assert at_end <= before + 1.5, (side, before, at_end)  # the rider's outline widens 0.7 m in this metre; past the end it must not
+
+
 def test_fr_cr_3_converging_motorway_decks_are_not_a_spui(monkeypatch):
     import tests.pipeline.twin_scene as scene
     from roader.structures.shared import spui_decks
