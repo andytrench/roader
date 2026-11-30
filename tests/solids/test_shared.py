@@ -85,7 +85,7 @@ def parallel():
 def test_fr_sg_3_parallel_ramps_get_one_shared_area_each(parallel):
     a, b = parallel.roads
     assert len(parallel.junctions) == 2
-    assert all(jn.kind == "shared" and len(jn.road_ids) == 1 for jn in parallel.junctions)
+    assert all(jn.kind == "shared" and sorted(jn.road_ids) == sorted([a.id, b.id]) for jn in parallel.junctions)  # D-175
     assert sorted(jn.road_ids[0] for jn in parallel.junctions) == sorted([a.id, b.id])
     codes = [f.code for f in parallel.flags]
     assert "FR-SG-3:shared_split" in codes and "FR-SV-7:pavement_overlap" not in codes
@@ -97,6 +97,26 @@ def test_fr_sg_3_parallel_ramps_get_one_shared_area_each(parallel):
     assert [s.side for s in by_road[b.id].seams] == [-1]
     lo, hi = sorted(s.s for s in by_road[a.id].seams)
     assert 45.0 < lo < 50.0 and 200.0 < hi < 280.0
+
+
+def test_d175_shared_regions_list_both_roads_and_take_one_surface():
+    """Wright Co I-94 WB and its ramp: each D-070 half lay mostly on the other road, and with the
+    fitted surfaces 0.1 m apart AC-H3 rays started inside the other road's half. Each region lists
+    every road it covers, and both blend the same lifted sections, so they agree at the split
+    (FR-SG-3, FR-SV-7, AC-H3, D-175)."""
+    a = _road("a", [("line", 400.0, 0.0)], -200.0, 0.0, 0.0, 4.0, 4.0)
+    b = _road("b", [("line", 150.0, 0.0), ("arc", 150.0, 1.0 / 300.0)], -150.0, 6.5, 0.0, 3.5, 3.5)
+    b.profile = Profile([VerticalElement(0.0, b.length, Z + 0.1, 0.0, 0.0, TRUTH)])
+    model = _model([a, b])
+    shared = [jn for jn in model.junctions if jn.kind == "shared"]
+    assert len(shared) == 2
+    assert all(sorted(jn.road_ids) == sorted([a.id, b.id]) for jn in shared)
+    ja, jb = shared
+    for x in np.linspace(-120.0, -20.0, 11):
+        assert abs(ja.lifted_z(x, 3.5) - jb.lifted_z(x, 3.5)) < 0.01, x
+    meshes = generate(model)
+    _closed_ok(meshes)
+    assert check_continuity(model).passed
 
 
 def test_fr_sv_7_shared_areas_partition_the_overlap_midway(parallel):

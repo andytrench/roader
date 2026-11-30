@@ -1441,6 +1441,7 @@ def _shared_group(model, roads, group: list[_Stretch], zone_map, covered, by_id,
                 return [], f"{problem} of {j}"
         out.append(dataclasses.replace(jn, outline=[(float(x), float(y)) for x, y in outline],
                                        holes=[[(float(x), float(y)) for x, y in h] for h in holes]))
+    built: list[tuple[JunctionArea, Polygon]] = []
     for k, (r, lo, hi, _poly) in enumerate(regions):
         outline = next(rg for rg, (kk, h) in zip(rings, index, strict=True) if kk == k and h == -1)
         holes = [rg for rg, (kk, h) in zip(rings, index, strict=True) if kk == k and h >= 0 and len(set(rg)) >= 3]
@@ -1452,8 +1453,31 @@ def _shared_group(model, roads, group: list[_Stretch], zone_map, covered, by_id,
             problem = _structure_conflict(model, roads, {r: (lo, hi)}, area)
             if problem:
                 return [], f"region of {r} {lo:.1f}-{hi:.1f}: {problem}"
-        out.append(area)
-    return out, ""
+        built.append((area, fps[(r, (lo, hi))]))
+    return out + _list_covered(built), ""
+
+
+def _list_covered(regions: list[tuple[JunctionArea, Polygon]]) -> list[JunctionArea]:
+    """Each shared region lists every road whose pavement it covers and carries their lifted sections (D-175).
+
+    ``regions``: each region with the footprint of its own road's interval. A partner road is listed when
+    the region covers more than SHARED_MIN_M2 of the footprint of exactly one of the partner's regions; the
+    region takes that region's sections, so both take one blended surface, and the partner, having no seam
+    here, is inside only over those sections' interval (``solids.junctions.zones``).
+    """
+    out = []
+    for area, _fp in regions:
+        poly = Polygon(area.outline, area.holes)
+        ids, sections = list(area.road_ids), list(area.sections)
+        for rid in sorted({a.road_ids[0] for a, _f in regions} - {area.road_ids[0]}):
+            hits = [a for a, fp in regions if a.road_ids[0] == rid and poly.intersection(fp).area > SHARED_MIN_M2]
+            theirs = [sm for sm in hits[0].sections if sm.road_id == rid] if len(hits) == 1 else []
+            if len(theirs) < 2:
+                continue
+            ids.append(rid)
+            sections += theirs
+        out.append(dataclasses.replace(area, road_ids=ids, sections=sections) if len(ids) > 1 else area)
+    return out
 
 
 def _largest(geom) -> Polygon | None:
@@ -1610,7 +1634,8 @@ def _overlaps_left(model: RoadModel, roads: dict[str, Road], areas: list[Junctio
         for rid in area.road_ids:
             lo = [sm.s for sm in area.seams if sm.road_id == rid and sm.side > 0]
             hi = [sm.s for sm in area.seams if sm.road_id == rid and sm.side < 0]
-            zones.setdefault(rid, []).append((min(lo) if lo else 0.0, max(hi) if hi else roads[rid].length))
+            ends = [sm.s for sm in area.sections if sm.road_id == rid] if area.kind == "shared" else []
+            zones.setdefault(rid, []).append((min(lo) if lo else min(ends, default=0.0), max(hi) if hi else max(ends, default=roads[rid].length)))
     swept: dict[str, list[Polygon]] = {}
     for rid, road in roads.items():
         pieces = [(0.0, road.length)]

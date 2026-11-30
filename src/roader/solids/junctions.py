@@ -56,7 +56,7 @@ def zones(model: RoadModel) -> dict[str, list[tuple[float, float]]]:
     lengths = {r.id: r.length for r in model.roads}
     out: dict[str, list[tuple[float, float]]] = {}
     for jn in model.junctions:
-        # A participant without seams lies wholly inside the area (a shared area, D-070).
+        # A participant without seams lies wholly inside the area, except in a shared area (D-157, D-175).
         for rid in sorted({sm.road_id for sm in jn.seams} | set(jn.road_ids)):
             if rid not in lengths:
                 raise ValueError(f"junction {jn.id}: seam on missing road {rid}")
