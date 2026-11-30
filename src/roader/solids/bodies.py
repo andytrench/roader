@@ -31,6 +31,7 @@ from roader.model.schema import (
 from roader.solids.assemble import Body, boundary_edges, chain_ring
 from roader.solids.grid import Cell, PlanVertices, RoadGrid, ULine
 from roader.solids.stations import (
+    PRIORITY_CROSSING,
     PRIORITY_OTHER,
     PRIORITY_STRUCTURE,
     RAMP_FACTOR,
@@ -525,7 +526,7 @@ def road_bodies(
             def raw(s: float, width=width, zone=zone, deck=st.deck, side=side) -> float:
                 return max(max(width(s), zone) + deck.overhang_at(side, s), DECK_EDGE_MIN_M)
 
-            bps += [(s, PRIORITY_OTHER) for s in _edge_crossings(raw, [width, *(_const(v) for v in breaks)], sorted(set(samples)))]
+            bps += [(s, PRIORITY_CROSSING) for s in _edge_crossings(raw, [width, *(_const(v) for v in breaks)], sorted(set(samples)))]
             for k, u in enumerate(skew_offsets(road, st, side, min(tol, STRUCTURE_TOL_M))):
                 lines.append(ULine(f"k{side[0]}{k}:{st.id}", _const(u), st.s_start, st.s_end))
         bps += [(st.s_start, PRIORITY_STRUCTURE), (st.s_end, PRIORITY_STRUCTURE)]

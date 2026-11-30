@@ -22,15 +22,17 @@ def scene_model():
     return S.simple_overpass().model
 
 
-@pytest.mark.parametrize("side", ["left", "right"])
-def test_fr_ex_1_a_deck_edge_crossing_its_pavement_edge_between_knots_is_swept(scene_model, side):
+@pytest.mark.parametrize(("side", "cut", "step"), [("left", None, 1.0), ("right", None, 1.0), ("left", -0.3, 0.05), ("right", -0.3, 0.05)])
+def test_fr_ex_1_a_deck_edge_crossing_its_pavement_edge_between_knots_is_swept(scene_model, side, cut, step):
+    """The last two cases: D-180 widens over a rider within 5 cm, so the edge crosses the pavement edge
+    a millimetre past the knot; the crossing row must win the 1 cm merge with the knot's row."""
     model = copy.deepcopy(scene_model)
     st = next(s for s in model.structures if model_road(model, s.carried_road).kind == "crossing_street")
     road = model_road(model, st.carried_road)
     width = road.cross_section.width_left if side == "left" else road.cross_section.width_right
-    a = st.s_start
-    cut = -(width(a) - 0.8)  # twin joint: edge 0.8 m off the centre line, inside the pavement
-    knots = [Knot(a, cut, st.deck.prov), Knot(a + 1.0, 15.0, st.deck.prov), Knot(st.s_end, 15.0, st.deck.prov)]
+    a = st.s_start + 2.0
+    cut = -(width(a) - 0.8) if cut is None else cut  # twin joint: the edge inside the pavement
+    knots = [Knot(st.s_start, cut, st.deck.prov), Knot(a, cut, st.deck.prov), Knot(a + step, 15.0, st.deck.prov), Knot(st.s_end, 15.0, st.deck.prov)]
     if side == "left":
         st.deck.overhang_left_at = Piecewise(knots)
     else:

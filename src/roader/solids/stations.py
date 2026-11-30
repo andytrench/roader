@@ -32,6 +32,7 @@ TOE_SAMPLE_M = 1.0
 
 PRIORITY_STRUCTURE = 0
 PRIORITY_OTHER = 1
+PRIORITY_CROSSING = 0.5  # a row where two u-lines meet outranks a nearby knot's row, not a structure's
 
 
 @dataclass(frozen=True)
