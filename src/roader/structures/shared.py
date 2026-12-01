@@ -57,6 +57,7 @@ TWIN_EDGE_KEEP_M = 1.0  # a trimmed deck edge stays this far outside its road's 
 CLEAR_STEP_M = 0.5
 CLEAR_TOL_M = 1e-3
 RESTORE_MIN_M = 5.0  # a dropped run reaching less than this past the sideways exit is not restored (D-185)
+RIDE_MAX_DZ_M = 1.0  # a deck this close to a road's level carries it where its section stands on it (D-213)
 FOOTPRINT_STEP_M = 1.0
 BOX_STEP_M = 5.0
 PROFILE_TOL_M = 0.002  # a per-station joint overhang is thinned to this, never above a sampled value
@@ -459,22 +460,29 @@ def attach_shared(
         reach = tuple(
             max([_width(child, side)(mid), *(b.offset_m + b.base_width_m for b in barriers.get(child.id, []) if b.side == side)]) for side in ("left", "right")
         )
-        zone = tuple(
-            max((b.offset_m + b.base_width_m for b in barriers.get(parent.id, []) if b.side == side and b.s0 < st.s_end and b.s1 > st.s_start), default=0.0)
-            for side in ("left", "right")
-        )
+        zone = _zone(st, parent, barriers)
         deck_end = _clear_of_deck(st, parent, child, sh.s_seam, sh.toward, reach, zone, sh.run_end)
         if sh.run is not None and sh.run_end is not None:
             # D-185: it rides only until it has left the deck sideways; the rest of its dropped run is its own again.
             side_end = _clear_of_deck(st, parent, child, sh.s_seam, sh.toward, reach, zone)
             if (sh.run_end - side_end) * sh.toward >= RESTORE_MIN_M:
                 deck_end = side_end
-                lo, hi = sorted((side_end, sh.run_end))
-                if restored is not None:
-                    restored.append((dataclasses.replace(sh.run, s_start=lo, s_end=hi), side_end))
-                flags.append(
-                    Flag("FR-CR-3:left_deck_sideways", child.id, "FR-CR-3", f"leaves the deck of {st.id} sideways at s={side_end:.1f}; its own structure resumes over s={lo:.1f}-{hi:.1f}")
-                )
+                # D-213: off its parent's deck onto another at its level, it rides that one too; its own starts off them all.
+                start = side_end
+                while (other := _level_deck(structures, roads, child, start + sh.toward * CLEAR_STEP_M, reach, {st.id})) is not None:
+                    o_parent = roads[other.carried_road]
+                    o_end = _clear_of_deck(other, o_parent, child, start, sh.toward, reach, _zone(other, o_parent, barriers))
+                    if (o_end - start) * sh.toward <= 0.0:
+                        break
+                    flags.extend(_ride(other, child, start, o_end, barriers, crossings))
+                    start = o_end
+                if (sh.run_end - start) * sh.toward >= RESTORE_MIN_M:
+                    lo, hi = sorted((start, sh.run_end))
+                    if restored is not None:
+                        restored.append((dataclasses.replace(sh.run, s_start=lo, s_end=hi), start))
+                    flags.append(
+                        Flag("FR-CR-3:left_deck_sideways", child.id, "FR-CR-3", f"leaves the deck of {st.id} sideways at s={side_end:.1f}; its own structure resumes over s={lo:.1f}-{hi:.1f}")
+                    )
         end = _inside_parent(parent, child, deck_end, sh.toward)
         a, b = sorted((sh.s_seam, end))
         a, b = max(a, 0.0), min(b, child.length)
@@ -492,6 +500,47 @@ def attach_shared(
                 Flag("FR-CR-3:shared_deck_too_narrow", st.id, "FR-CR-3", f"{child.id} pavement leaves the deck sideways by up to {outside:.2f} m on its shared stretch s={a:.1f}-{b:.1f}")
             )
     return flags
+
+
+def _zone(st: Structure, parent: Road, barriers: dict[str, list[Barrier]]) -> tuple[float, float]:
+    """Outer faces of the barriers standing on the deck, left and right (0 where none)."""
+    return tuple(
+        max((b.offset_m + b.base_width_m for b in barriers.get(parent.id, []) if b.side == side and b.s0 < st.s_end and b.s1 > st.s_start), default=0.0)
+        for side in ("left", "right")
+    )
+
+
+def _level_deck(structures: list[Structure], roads: dict[str, Road], child: Road, s: float, reach: tuple[float, float], skip: set[str]) -> Structure | None:
+    """Another road's deck that ``child``'s section at ``s`` stands on, within RIDE_MAX_DZ_M of its level (D-213)."""
+    s = min(max(s, 0.0), child.length)
+    z = child.profile.z(s)
+    for st in structures:
+        if st.id in skip or st.carried_road == child.id or st.carried_road not in roads:
+            continue
+        parent = roads[st.carried_road]
+        t0, t1 = _end_slope(st, st.s_start), _end_slope(st, st.s_end)
+        for u in (reach[0], 0.0, -reach[1]):
+            ps, pu = _proj1(parent, child.alignment.offset_point(s, u))
+            if not st.s_start + t0 * pu <= ps <= st.s_end + t1 * pu:
+                continue
+            if not -parent.cross_section.width_right(ps) - st.deck.overhang_at("right", ps) <= pu <= parent.cross_section.width_left(ps) + st.deck.overhang_at("left", ps):
+                continue
+            if abs(z - parent.surface_z(ps, pu)) <= RIDE_MAX_DZ_M:
+                return st
+    return None
+
+
+def _ride(st: Structure, child: Road, s0: float, s1: float, barriers: dict[str, list[Barrier]], crossings: list[Crossing]) -> list[Flag]:
+    """``child`` rides ``st``'s deck over [s0, s1] as over its parent's: barriers cut, crossings on that deck (D-213)."""
+    a, b = sorted((s0, s1))
+    a, b = max(a, 0.0), min(b, child.length)
+    st.shared.append(SharedSpan(child.id, a, b))
+    st.shared.sort(key=lambda x: (x.road_id, x.s_start))
+    barriers[child.id] = _clip_barriers(barriers.get(child.id, []), a, b)
+    for c in crossings:
+        if c.upper_road == child.id and a <= c.upper_s <= b:
+            c.structure_id = st.id
+    return [Flag("FR-CR-3:shares_deck", st.id, "FR-CR-3", f"{child.id} ({child.name}) rides this deck at its level over s={a:.1f}-{b:.1f}, off its parent's deck (D-213)")]
 
 
 def _outside_deck(st: Structure, parent: Road, child: Road, a: float, b: float) -> float:

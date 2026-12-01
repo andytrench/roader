@@ -739,6 +739,35 @@ def test_d185_restored_run_has_no_abutment_at_the_open_joint_off_the_parent_deck
     assert open_joint(st, 0.5 * (st.s_start + st.s_end)) == []
 
 
+def test_d213_restored_run_starts_off_every_deck_at_its_level_and_rides_a_neighbouring_one(monkeypatch):
+    """Bellevue links 557619991, 30615043: restored where they left link 454826562's deck while still
+    on link 428073561's at the same level, their own decks overlapped that one (D-213, AC-H1)."""
+    import tests.pipeline.twin_scene as scene
+
+    monkeypatch.setattr(scene, "RAMP_SEAM_BEFORE_END", 45.0)
+    monkeypatch.setattr(scene, "RAMP_TURN", 0.3)  # off the west deck's inner side, onto the east deck
+    model = scene.twin_model(ramp=True)
+    roads = {r.id: r for r in model.roads}
+    west, east = model.structures
+    ramp = model.roads[-1]
+    extents = [StructureExtent(st.carried_road, st.s_start, st.s_end, "class17", None, (st.s_start, st.s_end)) for st in (west, east)]
+    extents.append(StructureExtent(ramp.id, 0.0, 56.0, "class17_only", None, (0.0, 56.0)))  # within SHARED_OVERRUN_M of the west deck end
+    _kept, shares, _flags = absorb_diverging(extents, model.links, roads)
+    barriers = {r.id: list(r.cross_section.barriers) for r in model.roads}
+    restored: list = []
+    attach_shared(model.structures, shares, roads, barriers, model.crossings, restored)
+    (on_west,) = west.shared
+    (on_east,) = east.shared
+    assert on_east.road_id == ramp.id and on_east.s_start == pytest.approx(on_west.s_end)
+    upper = model.road(east.carried_road)
+    t = math.tan(east.supports[0].skew_rad)
+    for u in (RAMP_HALF + 0.45, -RAMP_HALF - 0.45):
+        s, v = upper.alignment.project(*ramp.alignment.offset_point(on_east.s_end, u))
+        assert s - t * v <= east.s_start + 1e-3  # past the east deck's skewed end
+    ((run, joint),) = restored
+    assert joint == pytest.approx(on_east.s_end) and run.s_start == pytest.approx(on_east.s_end) and run.s_end == pytest.approx(56.0)
+
+
 def test_d185_ramp_leaving_sideways_at_its_run_end_restores_nothing(monkeypatch):
     *_, restored, _flags = _leaving_inside_its_run(monkeypatch, 17.0)
     assert restored == []
