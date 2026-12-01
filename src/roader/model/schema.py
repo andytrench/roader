@@ -294,6 +294,8 @@ class Support:
     footing_z: float  # bottom elevation of the support
     prov: Provenance
     thickness_m: float | None = None  # abutment thickness along the road (FR-ST-3); None: cap_width_m (D-026)
+    # Straddle bent (D-197): each column's offset across the carried road on the support line; None: spread over the deck.
+    column_offsets_m: list[float] | None = None
 
 
 @dataclass

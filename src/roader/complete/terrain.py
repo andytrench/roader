@@ -282,6 +282,7 @@ def mark_wall_piers(model: RoadModel, ground_at) -> None:
             ground = ground[np.isfinite(ground)]
             if ground.size and cap_bottom(road, st, sp) - float(ground.max()) < WALL_PIER_M:
                 sp.n_columns = 0
+                sp.column_offsets_m = None
                 sp.prov.flags.append("FR-ST-3:wall_pier")
 
 

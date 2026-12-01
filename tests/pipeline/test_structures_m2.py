@@ -968,3 +968,59 @@ def test_fr_oc_3_cap_bottom_is_the_lowest_soffit_under_any_skew_the_solids_may_d
     assert ss.min() == pytest.approx(50.0 - 6.0 * t) and ss.max() == pytest.approx(50.0 + 6.0 * t)
     assert np.all((ss - 50.0) * uu >= -1e-9) and np.all(np.abs(ss - 50.0) <= t * np.abs(uu) + 1e-9)  # between square and t
     assert np.any(np.isclose(ss, 50.0) & np.isclose(uu, 6.0))  # square is among the skews drawn
+
+
+# ---------------------------------------------------------------- straddle bents (D-197)
+
+
+def _viaduct_over_a_street_along(street_half: float = 5.0):
+    """The catalogue viaduct with a street running along under the eastbound deck, its pavement
+    under the deck's right 4.5 m (North Claiborne Avenue under the I-10 viaduct, New Orleans)."""
+    from tests.pipeline import scenes
+
+    sc = scenes.viaduct(n_streets=1)
+    roads = list(sc.model.roads)
+    eb = next(r for r in roads if r.name.endswith("eastbound") or "eb" in r.vector_refs[0].feature_id)
+    along = scenes.street("along", "Claiborne", 120.0, 0.0, scenes._flat(120.0), centre=(0.0, -scenes.MEDIAN_HALF - 6.0), half=street_half)
+    return sc.model, eb, along, roads
+
+
+def test_d197_a_pier_over_a_road_along_beneath_stands_its_columns_beside_that_road():
+    from roader.structures.infer import straddle_columns
+
+    _model, eb, along, roads = _viaduct_over_a_street_along()
+    s = eb.alignment.project(40.0, -9.0)[0]
+    lowers = [(r, 1.2) for r in [*roads, along] if r is not eb]
+    offsets = straddle_columns(eb, lowers, s, 0.0, 1.2, 6.0)
+    assert offsets, "a stretch of the support line clear of the street takes columns"
+    radius = 0.5 * 1.2 / math.cos(math.pi / 8.0)
+    for u in offsets:
+        assert -5.5 + radius < u < 5.5 - radius  # under the deck
+        for v in (u - radius, u + radius):
+            x, y = eb.alignment.offset_point(s, v)
+            _sa, ua = along.alignment.project(x, y)
+            assert abs(ua) >= 5.0 + 1.2 - 1e-6  # the column face clears the street's pavement by the lateral clearance
+    # Where nothing runs along beneath, the pier is an ordinary bent.
+    assert straddle_columns(eb, [(r, 1.2) for r in roads if r is not eb], s, 0.0, 1.2, 6.0) is None
+    # A street under the whole deck width leaves no stretch: the pier is not placed.
+    _m, eb2, wide, roads2 = _viaduct_over_a_street_along(street_half=9.0)
+    assert straddle_columns(eb2, [(r, 1.2) for r in [*roads2, wide] if r is not eb2], s, 0.0, 1.2, 6.0) == []
+
+
+def test_d197_straddle_bent_columns_render_where_the_model_puts_them():
+    import dataclasses
+
+    model, eb, _along, _roads = _viaduct_over_a_street_along()
+    st = next(x for x in model.structures if x.carried_road == eb.id)
+    s = eb.alignment.project(40.0, -9.0)[0]
+    pier = dataclasses.replace(
+        st.supports[0], id="sp_straddle", station=s, kind="pier", n_columns=1, column_width_m=1.2, cap_depth_m=1.2, cap_width_m=1.5,
+        column_offsets_m=[3.0],
+    )
+    st.supports = sorted([*st.supports, pier], key=lambda sp: sp.station)
+    meshes = generate(model)
+    cols = [m for m in meshes if m.id.startswith("sp_straddle:pier_column")]
+    assert len(cols) == 1
+    centre = cols[0].vertices[:, :2].mean(axis=0)
+    _s, u = eb.alignment.project(float(centre[0]), float(centre[1]))
+    assert u == pytest.approx(3.0, abs=0.05)

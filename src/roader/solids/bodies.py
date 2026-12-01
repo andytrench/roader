@@ -772,14 +772,14 @@ def _pier(
     i = grid.index(sp.station)
     u_right, u_left = pv.u[grid.vid[(i, keys[0])]], pv.u[grid.vid[(i, keys[1])]]
     row = [p for p in grid.row[i] if u_right - 1e-9 <= pv.u[p] <= u_left + 1e-9]
-    n = sp.n_columns
+    offsets = sp.column_offsets_m or [u_right + (k + 0.5) * (u_left - u_right) / sp.n_columns for k in range(sp.n_columns)]
+    n = len(offsets)
     radius = 0.5 * sp.column_width_m / math.cos(math.pi / COLUMN_SIDES)
     columns: list[list[int]] = []
     inner = outline.buffer(-0.01)
-    for k in range(n):
+    for k, u in enumerate(offsets):
         # On the cap's centre line as drawn (chords between its grid vertices), so a skewed
         # line on a tight curve keeps its columns inside the cap.
-        u = u_right + (k + 0.5) * (u_left - u_right) / n
         j = next((j for j in range(1, len(row)) if pv.u[row[j]] >= u), len(row) - 1)
         p, q = row[j - 1], row[j]
         f = (u - pv.u[p]) / (pv.u[q] - pv.u[p])

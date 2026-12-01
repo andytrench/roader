@@ -73,6 +73,11 @@ PIER_MAX_LENGTH_M = 3.0  # longer runs are a wall, a fascia or a hedge
 PIER_EDGE_PAD_M = 0.5  # oblique returns just outside the deck edge
 PIER_SNAP_M = 2.0  # an observed pier moves at most this far to clear the lower pavements
 LOWER_PAD_M = 0.5
+# D-197 straddle bents: a road at least this far below the deck, within 35 degrees of it over a span, runs beneath it.
+STRADDLE_BELOW_M = 2.0
+STRADDLE_ALONG = math.cos(math.radians(35.0))
+STRADDLE_STEP_M = 0.05
+STRADDLE_EDGE_M = 0.05  # a column's corners stay this far inside the pavement edge under the deck
 PIER_OBSERVED_END_CLEAR_M = 10.0  # nearer groups are the spill slope rising above the lower road
 SKEW_REACH_M = 15.0  # skewed sweep stations sample a pavement edge up to |tan(skew)| * width beyond a span
 PARAPET_EDGE_GAP_M = 0.02  # keeps the parapet face and the pavement edge distinct sweep lines
@@ -276,6 +281,105 @@ def _footprint_on(
         half = (xs.width_left(c.lower_s) + xs.width_right(c.lower_s) + 2 * clearance) / 2.0 / max(math.cos(c.skew_rad), 0.2)
         return c.upper_s - half, c.upper_s + half
     return min(stations), max(stations)
+
+
+def straddle_columns(
+    road: Road,
+    lowers: list[tuple[Road, float]],
+    s: float,
+    t: float,
+    col_w: float,
+    per_col: float,
+    span: float = 35.0,
+    overhang: float = 0.0,
+    samples: dict[str, tuple[np.ndarray, float]] | None = None,
+) -> list[float] | None:
+    """D-197: column offsets of a pier at ``s`` whose support line (``s + t u``, D-025) meets the pavement of
+    a road running along beneath the deck (within 35 degrees of it at the pier and half a ``span`` either
+    way, at least STRADDLE_BELOW_M below). ``lowers``: (road, least lateral support clearance) of the other roads.
+
+    Columns stand only on stretches of the line under the pavement that clear every lower pavement by its
+    clearance, spread evenly at most ``per_col`` apart. The line is read across the deck (pavement plus
+    ``overhang``); columns stand under the pavement. ``samples``: plan points of each lower road with its
+    half width and clearance as padding (``_lowers_near``), to skip roads far from the line.
+    None: no road runs along beneath, an ordinary bent; []: no stretch takes a column, the pier is not placed.
+    """
+    xs = road.cross_section
+    wr, wl = xs.width_right(s), xs.width_left(s)
+    us = np.append(np.arange(-wr - overhang, wl + overhang, STRADDLE_STEP_M), wl + overhang)
+    ss = np.clip(s + t * us, 0.0, road.length)
+    xy = np.array([road.alignment.offset_point(float(a), float(b)) for a, b in zip(ss, us, strict=True)])
+    deck_z = road.profile.z(s)
+    heading = road.alignment.evaluate(s)[2]
+    reach = max(wl, wr) + overhang
+    blocked = np.zeros(us.size, dtype=bool)
+    along = False
+    lo, hi = xy.min(axis=0), xy.max(axis=0)
+    for other, clear in lowers:
+        if samples is not None:
+            pts, pad = samples[other.id]
+            if not np.any(np.all((pts >= lo - pad) & (pts <= hi + pad), axis=1)):
+                continue
+        so, uo = other.alignment.project_many(xy)
+        oxs = other.cross_section
+        hit = (so > 0.0) & (so < other.length)
+        hit[hit] &= np.array([-oxs.width_right(float(a)) - clear <= b <= oxs.width_left(float(a)) + clear for a, b in zip(so[hit], uo[hit], strict=True)], dtype=bool)
+        hit[hit] &= np.array([other.profile.z(float(a)) <= deck_z - STRADDLE_BELOW_M for a in so[hit]], dtype=bool)
+        if not hit.any():
+            continue
+        blocked |= hit
+        if along:
+            continue
+        sm = float(np.median(so[hit]))
+        half = max(oxs.width_left(sm), oxs.width_right(sm))
+        ok = True
+        for q in (sm - 0.5 * span, sm, sm + 0.5 * span):
+            q = min(max(q, 0.0), other.length)
+            x, y, h, _k = other.alignment.evaluate(q)
+            sd, ud = road.alignment.project(x, y)
+            if abs(math.cos(h - road.alignment.evaluate(min(max(sd, 0.0), road.length))[2])) < STRADDLE_ALONG or abs(ud) > reach + half:
+                ok = False
+                break
+        along = ok and abs(math.cos(other.alignment.evaluate(sm)[2] - heading)) >= STRADDLE_ALONG
+    if not along:
+        return None
+    radius = 0.5 * col_w / math.cos(math.pi / 8.0)
+    out: list[float] = []
+    under = (us >= -wr) & (us <= wl)
+    free = np.flatnonzero(~blocked & under)
+    if free.size == 0:
+        return out
+    for run in np.split(free, np.flatnonzero(np.diff(free) > 1) + 1):
+        a, b = float(us[run[0]]), float(us[run[-1]])
+        lo = a + radius + (STRADDLE_EDGE_M if run[0] == 0 or not under[run[0] - 1] else 0.0)
+        hi = b - radius - (STRADDLE_EDGE_M if run[-1] == us.size - 1 or not under[run[-1] + 1] else 0.0)
+        if hi < lo:
+            continue
+        n = math.ceil((hi - lo) / per_col) + 1 if hi > lo else 1
+        out.extend([0.5 * (lo + hi)] if n == 1 else [lo + (hi - lo) * k / (n - 1) for k in range(n)])
+    return sorted(out)
+
+
+def _lowers_near(road: Road, fits: dict[str, RoadFit], extent: StructureExtent, rules: RuleBook) -> tuple[list[tuple[Road, float]], dict[str, tuple[np.ndarray, float]]]:
+    """Other roads whose plan box comes within reach of the deck, with their least lateral support clearance,
+    and their line points padded by half width and clearance for ``straddle_columns`` (D-197)."""
+    ss = np.append(np.arange(extent.s_start, extent.s_end, 10.0), extent.s_end)
+    xy = np.array([road.alignment.offset_point(float(s), 0.0) for s in ss])
+    reach = 40.0
+    lo, hi = xy.min(axis=0) - reach, xy.max(axis=0) + reach
+    out = []
+    for rid, f in sorted(fits.items()):
+        if rid == road.id:
+            continue
+        pts = f.line.xy
+        if np.any(np.all((pts >= lo) & (pts <= hi), axis=1)):
+            out.append((f.road, rules.fill("clearance.lateral.support", road_class=f.road.road_class)[0]))
+    samples = {}
+    for other, clear in out:
+        xs = other.cross_section
+        half = max(max(k.value for k in xs.width_left.knots), max(k.value for k in xs.width_right.knots))
+        samples[other.id] = (fits[other.id].line.xy, half + clear + float(fits[other.id].line.seg_len.max()))
+    return out, samples
 
 
 def _overhang(upper: RoadFit, ev: Evidence, s0: float, s1: float) -> float | None:
@@ -590,6 +694,26 @@ def infer_structure(
         if gap1 - gap0 >= need and inner[0] <= mid <= inner[1] and not any(gap0 - need <= p <= gap1 + need for p in observed):
             piers.append(mid)
     piers, even, in_zone = _even_piers(extent, sorted(piers), zones, need, rules, era, pavements)
+    # D-197: over a road running along beneath the deck a pier is a straddle bent, its columns beside that road.
+    per_col, _ = rules.fill("bent.width_per_column", era=era)
+    span, _ = rules.fill("structure.even_span", era=era)
+    lowers, samples = _lowers_near(road, fits, extent, rules)
+    straddle: dict[float, list[float]] = {}
+    unplaced = []
+    for p in list(piers):
+        offs = straddle_columns(road, lowers, p, capped(t, hold, p), col_w, per_col, span, overhang, samples)
+        if offs is None:
+            continue
+        if offs:
+            straddle[p] = offs
+        else:
+            piers.remove(p)
+            unplaced.append(p)
+    if straddle or unplaced:
+        msg = f"{len(straddle)} piers stand as straddle bents over a road running beneath the deck"
+        if unplaced:
+            msg += f"; {len(unplaced)} with no clear stretch not placed (s={', '.join(f'{p:.1f}' for p in unplaced)})"
+        flags.append(Flag("FR-ST-3:straddle_bent", sid, "FR-ST-3", msg))
     stations = [extent.s_start, *piers, extent.s_end]
     spans = list(np.diff(stations))
     max_span = float(max(spans)) if spans else extent.length
@@ -621,7 +745,6 @@ def infer_structure(
     cap_d, cap_prov = rules.fill("cap.depth", era=era)
     cap_over, _ = rules.fill("cap.overhang", era=era)
     foot, foot_prov = rules.fill("footing.depth", era=era)
-    per_col, _ = rules.fill("bent.width_per_column", era=era)
     deck_width = float(
         road.cross_section.width_left((extent.s_start + extent.s_end) / 2) + road.cross_section.width_right((extent.s_start + extent.s_end) / 2) + 2 * overhang
     )
@@ -646,6 +769,8 @@ def infer_structure(
             )
             if moved:
                 prov.flags.append(f"FR-ST-3:observed_moved_{moved:+.2f}m_off_lower_pavement")
+        if kind == "pier" and s in straddle:
+            prov.flags.append("FR-ST-3:straddle_bent")
         sk = math.atan(capped(t, hold, s))  # the deck's support line, no steeper than the sweep holds here (D-171)
         supports.append(
             Support(
@@ -653,13 +778,14 @@ def infer_structure(
                 station=float(s),
                 kind=kind,
                 skew_rad=sk,
-                n_columns=0 if kind == "abutment" else max(1, math.ceil(deck_width / per_col)),
+                n_columns=0 if kind == "abutment" else len(straddle[s]) if s in straddle else max(1, math.ceil(deck_width / per_col)),
                 column_width_m=0.0 if kind == "abutment" else col_w,
                 cap_depth_m=cap_d,
                 # Measured along the road; on a skew the cap's width across its own line is this times cos(skew) (D-025).
                 cap_width_m=abutment_thickness(rules, era) if kind == "abutment" else (col_w + 2.0 * cap_over) / max(math.cos(sk), 0.2),
                 footing_z=float(ground - foot),
                 prov=prov,
+                column_offsets_m=straddle.get(s) if kind == "pier" else None,
             )
         )
     st_prov = Provenance(Source.MEASURED, METHOD_CONFIDENCE.get(extent.method, 0.5), flags=[f"FR-VC-4:{extent.method}"])
