@@ -396,6 +396,8 @@ def stations(
         tol_ab = min(tol, STRUCTURE_TOL_M) if any(s0 <= mid <= s1 for s0, s1 in spans) else tol
         step = max_step(road, a, b, tol_ab, umax, sides)
         ta, tb = skew_at(knots, a), skew_at(knots, b)
+        # A skew ramp fans the station lines: at |u| their spacing is (1 + |dt/ds| |u|) times the centre line's.
+        step /= 1.0 + abs(tb - ta) / (b - a) * umax
         if skewed and (abs(ta) > 0.0 or abs(tb) > 0.0):
             for s, jump, lo, hi in kinked:
                 # Lines s0 + t u over (a, b) meet the kink's side between these stations.
