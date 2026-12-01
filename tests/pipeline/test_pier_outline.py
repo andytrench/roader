@@ -1,9 +1,8 @@
 """Piers are laid out across the deck the solids sweep (FR-ST-3, FR-ST-4, D-099, D-140, D-171).
 
 The solids sweep a deck edge the overhang beyond the pavement edge or the outer face of
-the parapets on the deck, whichever is farther out (D-140), and the pipeline widens the
-overhang until every parapet stands on the deck. Pier clear zones were found across the
-pavement plus the overhang alone, so a parapet standing beyond a wide shoulder left the
+the parapets on the deck, whichever is farther out (D-140, D-204). Pier clear zones were
+found across the pavement plus the overhang alone, so a parapet standing beyond a wide shoulder left the
 swept pier cap reaching past where the lower pavement had been checked. At Chandler the
 Loop 202 ramp deck over South Price Road was swept 10.6 m left of a 4.5 m pavement, and
 its pier cap, at a support skew held below the crossing's (D-171), stood on South Price
@@ -24,7 +23,7 @@ from roader.conflate.structures import StructureExtent
 from roader.model.geometry import Profile, VerticalElement
 from roader.model.provenance import Provenance, Source
 from roader.model.schema import Barrier, Crossing
-from roader.pipeline import _clip_parapets, _fit_overhang, _parapets_outside_pavement
+from roader.pipeline import _clip_parapets, _parapets_outside_pavement
 from roader.rules import RuleBook
 from roader.solids.stations import deck_edge
 from roader.structures.infer import infer_structure, parapet_fill
@@ -63,10 +62,8 @@ def laid_out():
     st = infer_structure(extent, fits[upper.id], [c], fits, ev, rules, drop, barriers, hold=lambda s: HELD_TAN).structure
     # The pipeline's barrier steps after inference (roader.pipeline.layout).
     barriers.extend(parapet_fill(upper, st, barriers, rules))
-    _fit_overhang(upper, st, barriers)
     _clip_parapets(barriers, [st])
     _parapets_outside_pavement(upper, barriers)
-    _fit_overhang(upper, st, barriers)
     road = dataclasses.replace(upper, cross_section=dataclasses.replace(upper.cross_section, barriers=barriers))
     return road, lower, st, rules
 

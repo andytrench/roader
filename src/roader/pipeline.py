@@ -225,13 +225,9 @@ def run_pipeline(
             out.extend(res.flags)
             filled = parapet_fill(by_id[e.road_id].road, res.structure, barriers[e.road_id], rules)
             barriers[e.road_id].extend(filled)
-            _fit_overhang(by_id[e.road_id].road, res.structure, barriers[e.road_id])
         for f in fits:
             _clip_parapets(barriers[f.road.id], [st for st in structures if st.carried_road == f.road.id])
             _parapets_outside_pavement(f.road, barriers[f.road.id])
-            for st in structures:
-                if st.carried_road == f.road.id:
-                    _fit_overhang(f.road, st, barriers[f.road.id])
         # After the decks' barriers and overhangs are final: a shared stretch ends past the deck edge as swept (D-133).
         out.extend(attach_shared(structures, shares, roads, barriers, crossings))
         for f in fits:
@@ -571,19 +567,6 @@ def _parapets_outside_pavement(road, barriers) -> None:
         if b.offset_m < widest:
             b.offset_m = widest
             b.prov.flags.append("FR-SG-1:offset_at_pavement_edge")
-
-
-def _fit_overhang(road, structure, barriers) -> None:
-    """Every barrier on the deck must stand on the deck: widen the overhang if one would hang off it."""
-    need = 0.0
-    for b in barriers:
-        if b.s1 < structure.s_start or b.s0 > structure.s_end:
-            continue
-        piece = road.cross_section.width_left if b.side == "left" else road.cross_section.width_right
-        need = max(need, b.offset_m + b.base_width_m - piece(0.5 * (structure.s_start + structure.s_end)) + 0.05)
-    if need > structure.deck.overhang_m:
-        structure.deck.overhang_m = need
-        structure.deck.prov.flags.append("FR-XS-5:overhang_fits_barriers")
 
 
 def _held_blocks(points: PointSet, holdout: np.ndarray | None) -> set[tuple[int, int]]:

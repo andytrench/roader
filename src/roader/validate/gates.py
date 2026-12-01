@@ -26,6 +26,8 @@ from roader.validate._align import Projector
 from roader.validate._geom import points_strictly_inside, vertical_hits, xy_tree
 from roader.validate.accuracy import (
     crossing_dz_accuracy,
+    deck_half,
+    deck_reach,
     horizontal_accuracy,
     structure_station_accuracy,
     surface_accuracy,
@@ -202,10 +204,9 @@ def check_voids(
         xy, z_low = _lower_samples(c, st, upper, lower, step_m, lateral_step_m)
         proj = Projector(upper.alignment)
         su, uu = proj.project(xy)
-        xs = upper.cross_section
-        # Per side: a twin deck's joint side stops at the joint (FR-CR-3), not at the outer overhang.
-        half_l = np.array([xs.width_left(float(s)) + st.deck.overhang_at("left", float(s)) for s in su])
-        half_r = np.array([xs.width_right(float(s)) + st.deck.overhang_at("right", float(s)) for s in su])
+        # Per side, as swept (D-204): a twin deck's joint side stops at the joint (FR-CR-3), not at the outer overhang.
+        half_l = np.array([deck_half(upper, st, "left", float(s)) for s in su])
+        half_r = np.array([deck_half(upper, st, "right", float(s)) for s in su])
         under = (su >= st.s_start) & (su <= st.s_end) & (uu <= half_l) & (uu >= -half_r)
         if not under.any():
             result.violations.append(Violation(gate, c.id, "no lower-road samples under the deck footprint"))
@@ -256,8 +257,8 @@ def _lowest_soffit(model: RoadModel, c, lower: Road, xy: np.ndarray, floor: np.n
         st = model.structure(other.structure_id)
         mid = model.road(other.upper_road)
         sm, um = Projector(mid.alignment).project(xy)
-        half_l = np.array([_deck_half(mid, st, "left", float(s)) for s in sm])
-        half_r = np.array([_deck_half(mid, st, "right", float(s)) for s in sm])
+        half_l = np.array([deck_half(mid, st, "left", float(s)) for s in sm])
+        half_r = np.array([deck_half(mid, st, "right", float(s)) for s in sm])
         under = (sm >= st.s_start) & (sm <= st.s_end) & (um <= half_l) & (um >= -half_r)
         if not under.any():
             continue
@@ -268,16 +269,9 @@ def _lowest_soffit(model: RoadModel, c, lower: Road, xy: np.ndarray, floor: np.n
     return ceiling
 
 
-def _deck_half(road: Road, st, side: str, s: float) -> float:
-    """Deck edge offset as the solids build it: the pavement or the parapets standing on the deck, whichever is wider, plus the overhang."""
-    width = road.cross_section.width_left(s) if side == "left" else road.cross_section.width_right(s)
-    zone = max((b.offset_m + b.base_width_m for b in road.cross_section.barriers if b.side == side and b.s0 < st.s_end and b.s1 > st.s_start), default=0.0)
-    return max(width, zone) + st.deck.overhang_at(side, s)
-
-
 def _lower_samples(c, st, upper: Road, lower: Road, step: float, lateral: float) -> tuple[np.ndarray, np.ndarray]:
-    deck_half = max(_max_knot(upper.cross_section.width_left), _max_knot(upper.cross_section.width_right)) + st.deck.overhang_m
-    reach = (st.s_end - st.s_start) + 2.0 * deck_half / max(math.cos(c.skew_rad), 0.1) + 5.0
+    half = max(_max_knot(upper.cross_section.width_left), _max_knot(upper.cross_section.width_right)) + deck_reach(upper, st)
+    reach = (st.s_end - st.s_start) + 2.0 * half / max(math.cos(c.skew_rad), 0.1) + 5.0
     s0, s1 = max(0.0, c.lower_s - reach), min(lower.length, c.lower_s + reach)
     xy, z = [], []
     for s in np.arange(s0, s1 + 1e-9, step):

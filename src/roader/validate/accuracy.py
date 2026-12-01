@@ -16,7 +16,7 @@ from collections.abc import Iterable, Mapping
 import numpy as np
 
 from roader.model.geometry import Piecewise
-from roader.model.schema import Road, RoadModel
+from roader.model.schema import Road, RoadModel, Structure
 from roader.validate._align import Projector
 from roader.validate.report import GateResult, Violation
 
@@ -27,6 +27,23 @@ DECK_EDGE_TOL_M = 1.0  # AC-A1: deck-outline returns beyond the pavement must be
 
 
 # ---------------------------------------------------------------- holdout
+
+
+def deck_half(road: Road, st: Structure, side: str, s: float) -> float:
+    """Deck edge offset as the solids sweep it: the pavement or the parapets on the deck, whichever is wider, plus the overhang (D-140, D-204)."""
+    width = road.cross_section.width_left(s) if side == "left" else road.cross_section.width_right(s)
+    zone = max((b.offset_m + b.base_width_m for b in road.cross_section.barriers if b.side == side and b.s0 < st.s_end and b.s1 > st.s_start), default=0.0)
+    return max(width, zone) + st.deck.overhang_at(side, s)
+
+
+def deck_reach(road: Road, st: Structure) -> float:
+    """Farthest a deck edge stands beyond its pavement edge, either side, at the deck's ends and middle."""
+    stations = (st.s_start, 0.5 * (st.s_start + st.s_end), st.s_end)
+    return max(
+        deck_half(road, st, side, s) - (road.cross_section.width_left(s) if side == "left" else road.cross_section.width_right(s))
+        for side in ("left", "right")
+        for s in stations
+    )
 
 
 def _block_rank(bx: int, by: int, salt: str) -> int:
@@ -107,7 +124,7 @@ def surface_accuracy(
         return _skipped(gate, "no held-out pavement points")
     best = np.full(len(pts), np.inf)
     for road in model.roads:
-        decks = [(st.s_start, st.s_end, st.deck.overhang_m) for st in model.structures if st.carried_road == road.id]
+        decks = [(st.s_start, st.s_end, deck_reach(road, st)) for st in model.structures if st.carried_road == road.id]
         _assign_residuals(road, pts, best, decks)
     used = np.isfinite(best)
     if not used.any():
@@ -135,7 +152,7 @@ def surface_accuracy(
 def _assign_residuals(road: Road, pts: np.ndarray, best: np.ndarray, decks: list[tuple[float, float, float]] = ()) -> None:
     """Residuals against this road for points inside its footprint; keeps the smallest per point.
 
-    Over a structure the footprint is the deck outline (pavement plus overhang), so
+    Over a structure the footprint is the deck outline as swept (``deck_reach``), so
     returns on the deck beyond the curb (walkways, curb tops) are compared with the
     deck they lie on, not with the road under the deck (AC-A1).
     """
@@ -170,28 +187,28 @@ def horizontal_accuracy(model: RoadModel, edges: Iterable[Mapping], *, rms_max: 
 
     Each entry has ``x``, ``y``, ``side`` ("left" | "right") and either
     ``road_id`` (pavement edge at width_left / width_right) or ``structure_id``
-    (deck edge: pavement width plus deck overhang on the carried road).
+    (deck edge as swept on the carried road, ``deck_half``, D-204).
     """
     gate = "AC-A3"
-    groups: dict[tuple[str, float], list[tuple[float, float, float]]] = defaultdict(list)
+    groups: dict[tuple[str, str], list[tuple[float, float, float]]] = defaultdict(list)
     for e in edges:
-        if e.get("structure_id"):
-            st = model.structure(e["structure_id"])
-            road_id, extra = st.carried_road, st.deck.overhang_m
-        else:
-            road_id, extra = e["road_id"], 0.0
+        road_id = model.structure(e["structure_id"]).carried_road if e.get("structure_id") else e["road_id"]
         sign = 1.0 if e["side"] == "left" else -1.0
-        groups[(road_id, extra)].append((float(e["x"]), float(e["y"]), sign))
+        groups[(road_id, e.get("structure_id") or "")].append((float(e["x"]), float(e["y"]), sign))
     if not groups:
         return _skipped(gate, "no measured edge points")
     residuals = []
-    for (road_id, extra), rows in sorted(groups.items()):
+    for (road_id, st_id), rows in sorted(groups.items()):
         road = model.road(road_id)
         arr = np.array(rows)
         s, u = Projector(road.alignment).project(arr[:, :2])
         sign = arr[:, 2]
-        width = np.where(sign > 0, _pw(road.cross_section.width_left, s), _pw(road.cross_section.width_right, s))
-        residuals.append(sign * u - width - extra)
+        if st_id:
+            st = model.structure(st_id)
+            edge = np.array([deck_half(road, st, "left" if g > 0 else "right", float(a)) for a, g in zip(s, sign, strict=True)])
+        else:
+            edge = np.where(sign > 0, _pw(road.cross_section.width_left, s), _pw(road.cross_section.width_right, s))
+        residuals.append(sign * u - edge)
     res = np.concatenate(residuals)
     rms = float(np.sqrt(np.mean(res**2)))
     result = GateResult(gate, passed=rms <= rms_max, hard=False, metrics={"rms_m": rms, "bias_m": float(res.mean()), "n_points": float(len(res))})

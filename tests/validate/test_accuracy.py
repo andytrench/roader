@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from roader.model.synthetic import overpass_model, overpass_points
+from roader.solids.stations import deck_edge
 from roader.validate.accuracy import (
     crossing_dz_accuracy,
     holdout_mask,
@@ -86,13 +87,14 @@ def test_ac_a3_edges_on_model_pass_and_offset_fails():
     assert not bad.passed
 
 
-def test_ac_a3_deck_outline_uses_overhang():
+def test_ac_a3_deck_outline_is_the_swept_deck_edge():
+    """AC-A3, D-204: deck edges are compared with the outline the solids sweep."""
     model = overpass_model()
     st = model.structures[0]
     road = model.road(st.carried_road)
     pts = []
     for s in np.linspace(st.s_start + 2.0, st.s_end - 2.0, 10):
-        w = road.cross_section.width_left(s) + st.deck.overhang_m
+        w = deck_edge(road, st, "left", float(s))
         x, y = road.alignment.offset_point(float(s), w)
         pts.append({"structure_id": st.id, "side": "left", "x": x, "y": y})
     assert horizontal_accuracy(model, pts).metrics["rms_m"] < 1e-6

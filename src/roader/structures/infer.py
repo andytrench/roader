@@ -11,8 +11,9 @@ structure proceeds on data plus rules:
 - Family from the longest span (``structure.slab_max_span``), depth from the
   family's depth-to-span rule, slab thickness and columns by rule (FR-ST-2, FR-ST-5).
 - Review queue above ``structure.review_span`` (FR-ST-6).
-- Deck overhang from deck-level returns beyond the pavement edge (FR-XS-5),
-  never less than what the parapet base needs.
+- Deck overhang per side, beyond the wider of the pavement edge and the outer face
+  of the parapets on the deck, as the solids sweep it, so the swept edge is the
+  outline of the deck-level returns (FR-XS-5, D-140, D-204).
 """
 
 from __future__ import annotations
@@ -81,6 +82,7 @@ STRADDLE_EDGE_M = 0.05  # a column's corners stay this far inside the pavement e
 PIER_OBSERVED_END_CLEAR_M = 10.0  # nearer groups are the spill slope rising above the lower road
 SKEW_REACH_M = 15.0  # skewed sweep stations sample a pavement edge up to |tan(skew)| * width beyond a span
 PARAPET_EDGE_GAP_M = 0.02  # keeps the parapet face and the pavement edge distinct sweep lines
+PARAPET_EDGE_M = 0.05  # an unmeasured deck edge stands this far past its parapet's outer face (D-204)
 
 
 @dataclass
@@ -386,20 +388,20 @@ def _lowers_near(road: Road, fits: dict[str, RoadFit], extent, rules: RuleBook) 
     return out, samples
 
 
-def _overhang(upper: RoadFit, ev: Evidence, s0: float, s1: float) -> float | None:
-    """Median outer extent of deck-level returns beyond the pavement edge, both sides."""
+def _overhang(upper: RoadFit, ev: Evidence, s0: float, s1: float) -> dict[str, tuple[float, float]]:
+    """Per side measured: (median outer extent of deck-level returns beyond the pavement edge, median pavement width)."""
     road = upper.road
     near = _near(upper, ev.xyz[:, :2], s0, s1, 30.0)
     s, u, ok = upper.line.project(ev.xyz[near, :2], max_dist=30.0)
     keep = np.flatnonzero(ok & (s >= s0) & (s <= s1))
+    out: dict[str, tuple[float, float]] = {}
     if keep.size < 50:
-        return None
+        return out
     s, u, z = s[keep], u[keep], ev.xyz[near[keep], 2]
     pz = _profile_z(road.profile, s)
     level = (z >= pz - 1.0 - DECK_LEVEL_BELOW_M) & (z <= pz + 1.0 + DECK_LEVEL_ABOVE_M)
-    out = []
     surf = _surface(road, s, u)
-    for sign, piece in ((1.0, road.cross_section.width_left), (-1.0, road.cross_section.width_right)):
+    for side, sign, piece in (("left", 1.0, road.cross_section.width_left), ("right", -1.0, road.cross_section.width_right)):
         w = _pw(piece, s)
         d = sign * u - w
         m = level & (d > 0.0) & (d <= OVERHANG_BAND_M) & (z >= surf - DECK_LEVEL_BELOW_M) & (z <= surf + DECK_LEVEL_ABOVE_M)
@@ -408,8 +410,8 @@ def _overhang(upper: RoadFit, ev: Evidence, s0: float, s1: float) -> float | Non
         bins = np.floor(s[m] / 5.0).astype(np.int64)
         per = [float(np.percentile(d[m][bins == b], 98.0)) for b in np.unique(bins) if (bins == b).sum() >= 4]
         if per:
-            out.append(float(np.median(per)))
-    return float(np.mean(out)) if out else None
+            out[side] = (float(np.median(per)), float(np.median(w[m])))
+    return out
 
 
 def _ground(drop: tuple[np.ndarray, np.ndarray, np.ndarray], road, s: float) -> float | None:
@@ -422,9 +424,13 @@ def _ground(drop: tuple[np.ndarray, np.ndarray, np.ndarray], road, s: float) -> 
     return road.profile.z(s) + float(np.median(vals))
 
 
-def measured_depth(upper: RoadFit, ev: Evidence, s0: float, s1: float, overhang: float) -> tuple[float | None, int, float]:
+def measured_depth(
+    upper: RoadFit, ev: Evidence, s0: float, s1: float, overhang: tuple[float, float], zone: tuple[float, float] = (0.0, 0.0)
+) -> tuple[float | None, int, float]:
     """Deck depth from fascia returns: points in a thin band at the deck edge, below the deck surface.
 
+    ``overhang`` and ``zone`` (right, left): the deck edge stands the overhang beyond the
+    wider of the pavement edge and the parapets' outer face, as swept (D-140, D-204).
     Returns (depth or None, number of fascia returns, fraction of the span they cover).
     Depth is the 95th percentile drop below the surface; None unless the returns cover
     at least FASCIA_COVERAGE of the span in 2 m bins with FASCIA_MIN_POINTS in all.
@@ -437,8 +443,8 @@ def measured_depth(upper: RoadFit, ev: Evidence, s0: float, s1: float, overhang:
         return None, 0, 0.0
     s, u, z = s[keep], u[keep], ev.xyz[near[keep], 2]
     drops, stations = [], []
-    for sign, piece in ((1.0, road.cross_section.width_left), (-1.0, road.cross_section.width_right)):
-        edge = _pw(piece, s) + overhang
+    for sign, piece, ov, face in ((1.0, road.cross_section.width_left, overhang[1], zone[1]), (-1.0, road.cross_section.width_right, overhang[0], zone[0])):
+        edge = np.maximum(_pw(piece, s), face) + ov
         band = np.abs(sign * u - edge) <= FASCIA_BAND_M
         dz = _profile_z(road.profile, s[band]) - z[band]
         keep = (dz >= FASCIA_TOP_M) & (dz <= FASCIA_BOTTOM_M)
@@ -611,21 +617,40 @@ def _max_width(piece, extent: StructureExtent) -> float:
     return max(piece(s) for s in [extent.s_start, extent.s_end, *(k.s for k in piece.knots if extent.s_start < k.s < extent.s_end)])
 
 
-def _swept_edges(road, extent: StructureExtent, deck_barriers: list[Barrier], barriers: list[Barrier], overhang: float, rules: RuleBook, year: int | None) -> tuple[float, float]:
-    """Widest right and left deck edge the solids will sweep (D-140): the pavement or the parapets on the deck,
-    those ``parapet_fill`` adds included, plus the overhang the pipeline widens to fit them (FR-XS-5)."""
-    xs = road.cross_section
-    mid = 0.5 * (extent.s_start + extent.s_end)
-    faces = []
+def _parapet_zone(road, extent: StructureExtent, deck_barriers: list[Barrier], barriers: list[Barrier], rules: RuleBook, year: int | None) -> tuple[float, float]:
+    """Outer face (right, left) of the barriers the deck will carry, those ``parapet_fill`` adds included, 0 where none (D-140)."""
+    faces = {"right": 0.0, "left": 0.0}
     for b in [*deck_barriers, *_planned_parapets(road, extent.s_start, extent.s_end, year, list(barriers), rules)]:
         offset = max(b.offset_m, parapet_floor(road, b.side, extent.s_start, extent.s_end)) if b.kind == "parapet" else b.offset_m
-        faces.append((b.side, offset + b.base_width_m))
-    over = max([overhang, *(face - (xs.width_left if side == "left" else xs.width_right)(mid) + 0.05 for side, face in faces)])
-    edges = []
-    for side, piece in (("right", xs.width_right), ("left", xs.width_left)):
-        zone = max((face for sd, face in faces if sd == side), default=0.0)
-        edges.append(max(_max_width(piece, extent), zone) + over)
-    return edges[0], edges[1]
+        faces[b.side] = max(faces[b.side], offset + b.base_width_m)
+    return faces["right"], faces["left"]
+
+
+def _side_overhangs(
+    measured: dict[str, tuple[float, float]], zone: tuple[float, float], rules: RuleBook, era: str
+) -> tuple[tuple[float, float], list[str]]:
+    """Overhang (right, left) beyond the wider of the pavement edge and the parapets' outer face (FR-XS-5, D-204).
+
+    A measured side keeps the outline of its deck-level returns, never inside PARAPET_EDGE_M
+    past a parapet's face; an unmeasured side with a parapet ends there, one without takes
+    the rule overhang.
+    """
+    out, flags = [], []
+    for side, face in (("right", zone[0]), ("left", zone[1])):
+        if side in measured:
+            extent, width = measured[side]
+            out.append(max(width + extent - max(width, face), PARAPET_EDGE_M if face > 0.0 else 0.0))
+            flags.append(f"FR-XS-5:overhang_measured:{side}")
+            ok, _rule = rules.evaluate("deck.overhang", extent, era=era)
+            if not ok:
+                flags.append(f"FR-RL-3:deck.overhang_out_of_range:{side}")
+        elif face > 0.0:
+            out.append(PARAPET_EDGE_M)
+            flags.append(f"FR-XS-5:overhang_from_parapet_base:{side}")
+        else:
+            out.append(rules.fill("deck.overhang", era=era)[0])
+            flags.append(f"FR-XS-5:overhang_by_rule:{side}")
+    return (out[0], out[1]), flags
 
 
 def infer_structure(
@@ -650,34 +675,21 @@ def infer_structure(
     lateral, _lp = rules.fill("clearance.lateral.support", road_class=fits[on[0].lower_road].road.road_class if on else "*")
     col_w, col_prov = rules.fill("column.width", era=era)
 
-    # FR-XS-5: overhang from deck-level returns; the parapet base must fit on the deck.
-    measured = _overhang(upper, ev, extent.s_start, extent.s_end)
+    # FR-XS-5, D-204: overhang per side from deck-level returns, beyond the parapets the deck carries.
     deck_barriers = [b for b in barriers if b.s1 >= extent.s_start and b.s0 <= extent.s_end]
-    need = 0.0
-    for b in deck_barriers:
-        w = (road.cross_section.width_left if b.side == "left" else road.cross_section.width_right)(0.5 * (b.s0 + b.s1))
-        need = max(need, b.offset_m - w + b.base_width_m + 0.05)
-    overhang_flags = []
-    if measured is not None and measured >= need:
-        overhang = measured
-        overhang_flags.append("FR-XS-5:overhang_measured")
-        ok, _rule = rules.evaluate("deck.overhang", overhang, era=era)
-        if not ok:
-            overhang_flags.append("FR-RL-3:deck.overhang_out_of_range")
-    elif deck_barriers:
-        overhang = need
-        overhang_flags.append("FR-XS-5:overhang_from_parapet_base")
-    else:
-        overhang, _ = rules.fill("deck.overhang", era=era)
-        overhang_flags.append("FR-XS-5:overhang_by_rule")
+    zone = _parapet_zone(road, extent, deck_barriers, barriers, rules, year)
+    (ov_r, ov_l), overhang_flags = _side_overhangs(_overhang(upper, ev, extent.s_start, extent.s_end), zone, rules, era)
+    overhang = max(ov_r, ov_l)
 
     # FR-ST-3: observed piers first; then the layout rule, only between the crossed
     # roads' clear zones and only in gaps no observed pier stands in; then even spacing.
     t = math.tan(skew)
     mid = 0.5 * (extent.s_start + extent.s_end)
     xs = road.cross_section
-    edge_r, edge_l = _swept_edges(road, extent, deck_barriers, barriers, overhang, rules, year)
-    reach = max(edge_l - _max_width(xs.width_left, extent), edge_r - _max_width(xs.width_right, extent), overhang)
+    # Laid out across the deck the solids sweep (D-140).
+    edge_r = max(_max_width(xs.width_right, extent), zone[0]) + ov_r
+    edge_l = max(_max_width(xs.width_left, extent), zone[1]) + ov_l
+    reach = max(edge_l - _max_width(xs.width_left, extent), edge_r - _max_width(xs.width_right, extent))
     seen = _pier_returns(upper, ev, extent, reach, [(fits[c.lower_road], fits[c.lower_road].road.profile.z(c.lower_s)) for c in on], capped(t, hold, mid))
     need = col_w / max(math.cos(skew), 0.2) + 0.5
     across = (-edge_r, edge_l)
@@ -730,7 +742,7 @@ def infer_structure(
     review_span, _ = rules.fill("structure.review_span", era=era)
     review = max_span >= review_span
     deck_flags = [f"FR-ST-5:depth_ratio:{ratio_prov.rule_id}", f"FR-ST-2:family_by_span:{slab_prov.rule_id}", *overhang_flags]
-    m_depth, n_fascia, coverage = measured_depth(upper, ev, extent.s_start, extent.s_end, overhang)
+    m_depth, n_fascia, coverage = measured_depth(upper, ev, extent.s_start, extent.s_end, (ov_r, ov_l), zone)
     if m_depth is not None:
         depth = m_depth
         deck_prov = Provenance(Source.MEASURED, 0.6, n_points=n_fascia, observed_fraction=min(coverage, 1.0), flags=[*deck_flags, "FR-ST-5:depth_measured_from_fascia"])
@@ -744,13 +756,13 @@ def infer_structure(
         if limited:
             deck_flags.append(limited)
         deck_prov = Provenance(Source.RULE, ratio_prov.confidence, rule_id=ratio_prov.rule_id, flags=deck_flags + ratio_prov.flags)
-    deck = DeckSpec(depth, slab_t, overhang, deck_prov)
+    deck = DeckSpec(depth, slab_t, overhang, deck_prov, overhang_left_m=ov_l if ov_l != overhang else None, overhang_right_m=ov_r if ov_r != overhang else None)
 
     cap_d, cap_prov = rules.fill("cap.depth", era=era)
     cap_over, _ = rules.fill("cap.overhang", era=era)
     foot, foot_prov = rules.fill("footing.depth", era=era)
     deck_width = float(
-        road.cross_section.width_left((extent.s_start + extent.s_end) / 2) + road.cross_section.width_right((extent.s_start + extent.s_end) / 2) + 2 * overhang
+        road.cross_section.width_left((extent.s_start + extent.s_end) / 2) + road.cross_section.width_right((extent.s_start + extent.s_end) / 2) + ov_l + ov_r
     )
     supports = []
     for n, s in enumerate(stations):

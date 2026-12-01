@@ -42,6 +42,7 @@ import shapely
 
 from roader.model.mesh import Mesh
 from roader.model.schema import Road, RoadModel, Structure
+from roader.validate.accuracy import deck_reach
 from roader.validate.report import GateResult, Violation
 
 MIN_TRANSITION_M = 1.0  # m: a value change over less than this is a step (AC-P2)
@@ -96,9 +97,9 @@ def check_transitions(model: RoadModel, *, min_transition_m: float = MIN_TRANSIT
 
 
 def _deck_polygon(road: Road, st: Structure, margin: float = 1.0) -> shapely.Polygon:
-    """Plan footprint of a structure on its carried road, widened by overhang and margin."""
+    """Plan footprint of a structure on its carried road, out to its deck edges as swept plus a margin."""
     xs = road.cross_section
-    pad = st.deck.overhang_m + margin
+    pad = deck_reach(road, st) + margin
     skew = max((abs(math.tan(sp.skew_rad)) for sp in st.supports), default=0.0)
     half = max(max(k.value for k in xs.width_left.knots), max(k.value for k in xs.width_right.knots)) + pad
     s0 = max(0.0, st.s_start - margin - skew * half)

@@ -96,7 +96,13 @@ def test_fr_st_2_and_5_family_and_rule_sized_deck(model):
     ratio = RULES.get("superstructure.depth_ratio.multi_girder").typical
     assert math.isclose(st.deck.depth_m, ratio * spans.max(), rel_tol=1e-6)
     assert st.deck.prov.source == Source.RULE and st.deck.prov.rule_id
-    assert st.deck.overhang_m >= 0.5
+    # D-204: each deck edge stands past the parapet it carries, as the solids sweep it.
+    from roader.solids.stations import deck_edge
+
+    road = model.road(st.carried_road)
+    for side in ("left", "right"):
+        face = max(b.offset_m + b.base_width_m for b in road.cross_section.barriers if b.side == side and b.s0 < st.s_end and b.s1 > st.s_start)
+        assert deck_edge(road, st, side, 0.5 * (st.s_start + st.s_end)) >= face + 0.05 - 1e-9
 
 
 def test_fr_st_6_short_span_is_not_queued_for_review(model):
