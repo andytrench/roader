@@ -61,6 +61,7 @@ TOE_SKEW_RATE = 0.5  # |t| times a toe's along-road rate stays under this on ske
 TOE_SAMPLE_M = 0.5
 TOE_EDGE_M = 0.1  # a pulled-in toe stays this far past the pavement edge
 TOE_PULL_MIN_M = 0.05  # a toe pulled in by less keeps its place on the ground
+TOE_WALL_MIN_M = 2e-3  # a fill thinner than this at its toe meets the ground there: no wall under the 1 mm export grid (FR-SV-5)
 # Real-time export profile (FR-SV-7, D-038): resting bodies embed into what carries
 # them, and every outline is inset in plan by a per-class amount so faces that touch
 # in the analytic profile end up at least 0.2 mm apart (coplanar means within 0.1 mm).
@@ -639,9 +640,14 @@ def road_bodies(
             toe = f"toe:{ss.id}:{k}"
             lo, hi = ("c", toe) if sign > 0 else (toe, "c")
 
-            def bottom(p: int, fill_top=fill_top) -> float:
+            def bottom(p: int, fill_top=fill_top, toe=toe) -> float:
                 # Terrain rising above the slope plane between two toe stations pinches the fill there, not through it.
-                return min(sampler(pv.x[p], pv.y[p]), fill_top(pv.s[p], pv.u[p])) - embed  # type: ignore[misc]
+                top = fill_top(pv.s[p], pv.u[p])
+                ground = sampler(pv.x[p], pv.y[p])  # type: ignore[misc]
+                # A toe pulled in over ground just under the slope plane (D-156) would end on a sliver wall.
+                if toe in pv.keys.get(p, ()) and top - ground < TOE_WALL_MIN_M:
+                    ground = top
+                return min(ground, top) - embed
 
             bodies.append(
                 Body(
