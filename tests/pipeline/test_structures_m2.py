@@ -685,6 +685,30 @@ def test_d185_barriers_measured_on_a_restored_run_are_its_parapets():
     assert off.kind == "guardrail"
 
 
+def test_d194_a_road_beside_the_deck_blocks_its_piers_though_the_deck_does_not_cross_it():
+    """Bellevue st_2635a0ac4c8e: link 103757285 runs 8 m beside link 132147575 and 2-9 m below it,
+    crossing nothing; the viaduct's piers, laid out only off crossed roads, stood in its pavement (D-194, FR-ST-3)."""
+    import dataclasses
+
+    from roader.structures.infer import beside_footprints
+    from tests.pipeline import scenes as S
+
+    scene = S.viaduct_over_frontage(inset=-1.0)
+    eb, fr = scene.road("eb"), scene.road("fr")
+    (st,) = [s for s in scene.model.structures if s.carried_road == eb.id]
+    across = (-(S.FREEWAY_HALF + S.OVERHANG), S.FREEWAY_HALF + S.OVERHANG)
+    x0 = eb.alignment.project(-40.0, -S.MEDIAN_HALF)[0]
+    (iv,) = beside_footprints(eb, [fr], st.s_start, st.s_end, 0.0, 0.0, across)
+    assert iv == pytest.approx((x0, x0 + 80.0), abs=1.0)
+    off = S.viaduct_over_frontage(inset=-4.0).road("fr")  # its left edge 0.1 m outside the deck edge
+    assert beside_footprints(eb, [off], st.s_start, st.s_end, 0.0, 0.0, across) == []
+    (near,) = beside_footprints(eb, [off], st.s_start, st.s_end, 3.0, 0.0, across)  # its clear zone reaches under the deck
+    assert near == pytest.approx(iv, abs=1.0)
+    assert beside_footprints(eb, [scene.road("wb")], st.s_start, st.s_end, 0.0, 0.0, across) == []  # the twin deck, off this one
+    level = dataclasses.replace(fr, profile=S._flat(fr.length, eb.profile.z(iv[0]) - 1.0))
+    assert beside_footprints(eb, [level], st.s_start, st.s_end, 0.0, 0.0, across) == []  # level with the deck: not under it
+
+
 def test_d185_restored_run_has_no_abutment_at_the_open_joint_off_the_parent_deck():
     """The ramp is elevated where it leaves the parent's deck: an open joint, as at an open end (D-167)."""
     from roader.structures.infer import open_joint

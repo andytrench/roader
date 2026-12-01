@@ -1149,6 +1149,17 @@ def viaduct(*, skew: float | None = None, n_streets: int = 3, spacing: float | N
     return finish("viaduct", roads, params={"skew": skew, "n_streets": n_streets, "spacing": spacing, "dead_end": dead_end, "street_length": street_length, "crest": crest})
 
 
+def viaduct_over_frontage(*, length: float = 80.0, inset: float = 2.0, spacing: float = 120.0) -> Scene:
+    """A viaduct over two streets, and an at-grade frontage road between them running under the eastbound
+    deck's outer edge, ``inset`` m inside it: it crosses nothing, so no crossing places its piers (D-194)."""
+    roads = viaduct(n_streets=2, spacing=spacing).model.roads
+    for r in roads:
+        r.cross_section.barriers = []
+    y = -(MEDIAN_HALF + FREEWAY_HALF) + inset
+    fr = _road("fr", "ramp", "motorway_link", _straight(-0.5 * length, y, 0.0, length), _flat(length), _section(RAMP_HALF, RAMP_HALF, 1), oneway=True, lanes=1, name="Frontage Road")
+    return finish("viaduct_over_frontage", [*roads, fr], params={"length": length, "inset": inset, "spacing": spacing})
+
+
 def twin_different_elevations(*, dz: float | None = None, skew: float | None = None, rise: float = 8.5) -> Scene:
     dz = 1.5 if dz is None else float(dz)
     skew = 0.25 if skew is None else float(skew)
