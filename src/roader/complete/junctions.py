@@ -1143,6 +1143,8 @@ def _junction(model, roads, nodes, intervals) -> tuple[JunctionArea | None, str]
         outline.extend(_gore_closed(path, start, end, union, overhangs))
     holes = [list(h.coords[:-1]) for h in union.interiors]
     outline, *holes = _snap_rings([outline, *holes], rows)
+    # A gap between pavements thinner than MIN_EDGE_M snaps to a line: the area covers it (FR-EX-1).
+    holes = [h for h in holes if len(h) >= 3]
     poly = Polygon(outline, holes)
     if not poly.is_valid or not poly.exterior.is_ccw or poly.area < union.area - max(1e-4, 1e-5 * union.area):
         return None, f"outline is not a valid polygon ({shapely.is_valid_reason(poly)}, area {poly.area:.1f} of {union.area:.1f})"

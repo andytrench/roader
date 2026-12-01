@@ -250,6 +250,29 @@ def test_fr_sg_3_freeway_split_at_the_ramp_node(model):
     assert check_profile(closed) == []
 
 
+def test_fr_ex_1_sliver_hole_between_pavements_does_not_drop_the_area(model, monkeypatch):
+    """A gap between participant pavements thinner than the outline snap is filled, not raised on (FR-SG-3, FR-EX-1, D-119).
+
+    At Chandler a 3 mm by 43 cm gap between three street pavements collapsed to two
+    vertices when the outline was snapped, and the whole junction area was left out.
+    """
+    import roader.complete.junctions as J
+
+    fwy, ramp = model.roads
+    x, y = fwy.alignment.offset_point(230.0, 0.0)
+    sr, _u = ramp.alignment.project(x, y)
+    side = 1.0 if fwy.alignment.project(*ramp.alignment.offset_point(sr, 0.0))[1] > 0.0 else -1.0
+    a = fwy.alignment.offset_point(230.0, -side * 3.0)
+    b = fwy.alignment.offset_point(230.43, -side * 3.0)
+    sliver = Polygon([a, b, (b[0], b[1] + 0.003), (a[0] + 0.1, a[1] + 0.0025)])
+    rfp = J._rfp
+    monkeypatch.setattr(J, "_rfp", lambda road, lo, hi: rfp(road, lo, hi).difference(sliver) if road.id == fwy.id else rfp(road, lo, hi))
+    areas, flags = build_junctions(dataclasses.replace(model, junctions=[]))
+    assert flags == []
+    (jn,) = areas
+    assert Polygon(jn.outline, jn.holes).is_valid
+
+
 def test_no_terrain_gives_a_slab_only(model):
     bare = dataclasses.replace(model, terrain=None, side_slopes=[])
     jn = model.junctions[0]
