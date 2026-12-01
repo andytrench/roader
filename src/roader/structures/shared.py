@@ -162,7 +162,27 @@ def _joint_overhangs(a: Structure, ra: Road, side_a: str, b: Structure, rb: Road
         x = max(min(room - y, hi_a), lo_a)
         va.append((s, x))
         vb.append((sb, y))
-    return _window_min(va, _window(a, ra, side_a), (a.s_start, a.s_end)), _window_min(vb, _window(b, rb, side_b), (b.s_start, b.s_end))
+    out = []
+    for st, road, side, values in ((a, ra, side_a, va), (b, rb, side_b, vb)):
+        reach = _window(st, road, side)
+        span = (st.s_start, st.s_end)
+        out.append(_local(_window_min(values, reach, span), reach, span, lambda s, st=st, side=side: st.deck.overhang_at(side, s)))
+    return out[0], out[1]
+
+
+def _local(values: list[tuple[float, float]], reach: float, span: tuple[float, float], own) -> list[tuple[float, float]]:
+    """The joint only where the twin stands (D-134): inside the deck, each run of samples holds its end values
+    for ``reach`` beyond its outer samples, then returns to the deck's own overhang (``own``) over another
+    ``reach``, so a station with no sample within reach is not cut."""
+    pts = sorted(values)
+    out: list[tuple[float, float]] = []
+    for k, (s, v) in enumerate(pts):
+        if (k == 0 or s - pts[k - 1][0] > 4.0 * reach) and s - 2.0 * reach > span[0]:
+            out.extend([(s - 2.0 * reach, own(s - 2.0 * reach)), (s - reach, v)])
+        out.append((s, v))
+        if (k == len(pts) - 1 or pts[k + 1][0] - s > 4.0 * reach) and s + 2.0 * reach < span[1]:
+            out.extend([(s + reach, v), (s + 2.0 * reach, own(s + 2.0 * reach))])
+    return out
 
 
 def _window(st: Structure, road: Road, side: str) -> float:
@@ -277,8 +297,9 @@ def twin_joints(structures: list[Structure], roads: dict[str, Road], crossings: 
                 if previous is not None:
                     # A deck twinned on this side before keeps that joint wherever it is tighter.
                     new = _profile(values, st.deck.prov)
+                    lo, hi = min(s for s, _v in values), max(s for s, _v in values)
                     stations = sorted({s for s, _v in values} | {k.s for k in previous.knots})
-                    values = [(s, min(previous(s), new(s))) for s in stations]
+                    values = [(s, min(previous(s), new(s)) if lo <= s <= hi else previous(s)) for s in stations]
                 if min(v for _s, v in values) < 0.0:
                     # A deck edge crossing its pavement edge would cross that sweep line: once inside anywhere, it stays inside (D-134).
                     values = [(s, min(v, 0.0)) for s, v in values]

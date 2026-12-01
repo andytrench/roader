@@ -174,6 +174,38 @@ def test_fr_cr_3_a_deck_twinned_twice_on_one_side_keeps_the_tighter_joint():
         assert west.deck.overhang_at("left", s) <= -1.0 + 1e-9
 
 
+def test_fr_cr_3_twin_joint_holds_only_where_the_twin_stands_beside_a_long_deck(monkeypatch):
+    """New Orleans I-10 southbound: a 2 km viaduct twinned with a ramp deck over its first 140 m kept
+    that joint's 5.4 m cut along the rest of the deck, which left 0.45 m of deck, its piers' columns
+    outside their caps and the road dropped from the solids (FR-EX-1). A station with no twin sample
+    within the joint's reach keeps the deck's own edge (FR-CR-3, D-134)."""
+    import dataclasses
+
+    import tests.pipeline.twin_scene as scene
+
+    monkeypatch.setattr(scene, "CENTRE_GAP", 2.0 * HALF - 2.0)
+    model = scene.twin_model()
+    west = model.structures[0]
+    road = model.road(west.carried_road)
+    a, b = 5.0, road.length - 5.0
+    model.structures[0] = west = dataclasses.replace(
+        west, s_start=a, s_end=b,
+        supports=[dataclasses.replace(sp, station=a if sp.station < west.s_start + 1.0 else b) if sp.kind == "abutment" else sp for sp in west.supports],
+    )
+    road.cross_section.barriers = [dataclasses.replace(br, s0=a, s1=b) for br in road.cross_section.barriers]
+    east = model.structures[1]
+    twin_joints(model.structures, {r.id: r for r in model.roads}, model.crossings)
+    beside = [s for s in np.arange(a, b, 1.0) if east.s_start <= model.road(east.carried_road).alignment.project(*road.alignment.offset_point(float(s), 0.0))[0] <= east.s_end]
+    assert min(west.deck.overhang_at("left", float(s)) for s in beside) == pytest.approx(-1.01, abs=0.05)
+    far = [s for s in np.arange(a, b, 5.0) if min(abs(s - q) for q in beside) > 20.0]
+    assert len(far) > 50
+    assert all(west.deck.overhang_at("left", float(s)) == pytest.approx(0.0, abs=1e-9) for s in far)
+    failures = []
+    meshes = generate(model, failures=failures)
+    assert not failures, [f.message for f in failures]
+    assert f"{west.id}:deck" in {m.id for m in meshes}
+
+
 def test_fr_cr_3_linked_decks_converging_past_a_fit_error_meet_at_a_joint(monkeypatch):
     """Bellevue: ramp and mainline decks at a merge or diverge overlap by 4.5-14.8 m; left as
     they were (D-105) the decks passed through each other. Linked roads take a joint along the
