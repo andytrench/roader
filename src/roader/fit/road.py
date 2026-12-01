@@ -6,9 +6,10 @@ follows the road), fit the alignment, re-measure everything on the alignment,
 fit cross slopes and the profile jointly (two passes), then the edge lines.
 
 A registered line that strays more than ``REGISTER_MAX_M`` from the input vector
-has followed another pavement (a ramp, the other carriageway); that stretch is
-bridged from its neighbours and its measured centers are ignored (flagged
-``FR-VC-3:off_vector``). Junction anchors pin the alignment's ends to a parent
+has followed another pavement (a ramp, the other carriageway); so has one nearer
+another road's input line than its own where the two run alongside, farther apart
+than both roads' least half-widths (D-203). That stretch is bridged from its
+neighbours and its measured centers are ignored (flagged ``FR-VC-3:off_vector``). Junction anchors pin the alignment's ends to a parent
 road (``roader.fit.links``, FR-AF-3).
 
 Confidence of a measured element (FR-EX-2 input, recorded per element):
@@ -28,6 +29,7 @@ from scipy.spatial import cKDTree
 from roader.conflate.graph import RoadSeed
 from roader.conflate.polyline import Polyline
 from roader.conflate.register import (
+    NEIGHBOUR_PARALLEL_DEG,
     LinePoints,
     Profiles,
     corridor_limits,
@@ -95,15 +97,41 @@ def _stats(res: np.ndarray) -> tuple[float | None, float | None]:
     return float(np.sqrt(np.mean(res**2))), float(np.percentile(np.abs(res), 95.0))
 
 
-def _within(seed_line: Polyline, xy: np.ndarray) -> np.ndarray:
-    """Points within REGISTER_MAX_M of the input line, past its ends included."""
+def least_half_width(seed: RoadSeed, rules) -> float:
+    """Half the narrowest pavement the road can have: tagged (or least) lane count at the rule's least lane width."""
+    counts = []
+    for span in seed.spans:
+        try:
+            counts.append(int(span.tags.get("lanes", "")))
+        except ValueError:
+            continue
+    lanes = min(counts) if counts else (1 if seed.oneway else 2)
+    return 0.5 * max(lanes, 1) * rules.get("lane.width", road_class=seed.road_class).low
+
+
+def _within(seed_line: Polyline, xy: np.ndarray, neighbours=(), half: float = 0.0) -> np.ndarray:
+    """Points within REGISTER_MAX_M of the input line, past its ends included (D-053), and no nearer the
+    input line of a road running alongside than this one's where the two lie farther apart than both
+    least half-widths (``half`` is this road's, D-203)."""
     s, u, _ok = seed_line.project(xy)
     s, u = np.nan_to_num(s, nan=-np.inf), np.nan_to_num(u, nan=np.inf)
-    return (np.abs(u) <= REGISTER_MAX_M) & (s >= -REGISTER_MAX_M) & (s <= seed_line.length + REGISTER_MAX_M)
+    good = (np.abs(u) <= REGISTER_MAX_M) & (s >= -REGISTER_MAX_M) & (s <= seed_line.length + REGISTER_MAX_M)
+    own_s = np.clip(s, 0.0, seed_line.length)
+    own_xy = seed_line.point(own_s)
+    parallel_cos = math.cos(math.radians(NEIGHBOUR_PARALLEL_DEG))
+    for nb in neighbours:
+        _sn, un, near = nb.line.project(xy, max_dist=REGISTER_MAX_M)
+        if not near.any():
+            continue
+        sa, ua, ok = nb.line.project(own_xy, max_dist=2.0 * REGISTER_MAX_M + nb.half_width_m)
+        alongside = ok & (np.abs(np.cos(nb.line.heading(np.nan_to_num(sa)) - seed_line.heading(own_s))) >= parallel_cos)
+        apart = alongside & (np.abs(np.nan_to_num(ua)) > half + nb.half_width_m)
+        good &= ~(near & apart & (np.abs(np.nan_to_num(un, nan=np.inf)) < np.abs(u)))
+    return good
 
 
-def _guard(reg: Polyline, seed_line: Polyline) -> Polyline:
-    """The registered line, with stretches more than REGISTER_MAX_M off the input vector bridged.
+def _guard(reg: Polyline, seed_line: Polyline, neighbours=(), half: float = 0.0) -> Polyline:
+    """The registered line, with stretches more than REGISTER_MAX_M off the input vector, or on a road alongside (D-203), bridged.
 
     Input vectors are a few meters off (spec section 3); a registered line further
     away has followed another pavement (a ramp, the other carriageway). Those
@@ -111,7 +139,7 @@ def _guard(reg: Polyline, seed_line: Polyline) -> Polyline:
     along the input line (FR-VC-3: a smooth correction).
     """
     s, u, _ok = seed_line.project(reg.xy)
-    good = _within(seed_line, reg.xy)
+    good = _within(seed_line, reg.xy, neighbours, half)
     if good.all():
         return reg
     # The way off and back is not a measurement either: keep clear of it.
@@ -156,18 +184,19 @@ def fit_road(seed: RoadSeed, ev: Evidence, rules: RuleBook, *, strip_factor: flo
     prof = None
     data_xy = check_xy = None
     rejected, bridged = 0, False
+    half = least_half_width(seed, rules)
     for _ in range(REGISTER_PASSES):
         lp = near_points(line, ev)
         prof = cross_profiles(lp, track.z_at, line.length, limits=corridor_limits(line, neighbours))
         reg, _st, mid, weight = register_line(line, prof)
         has = weight > 0
-        guarded = _guard(reg, seed.line)
+        guarded = _guard(reg, seed.line, neighbours, half)
         bridged = guarded is not reg
         if has.sum() >= 3:
             data_xy = line.offset_point(prof.s[has], mid[has])
             data_w = weight[has]
             if guarded is not reg:
-                near = _within(seed.line, data_xy)
+                near = _within(seed.line, data_xy, neighbours, half)
                 rejected = max(rejected, int((~near).sum()))
                 data_xy, data_w = data_xy[near], data_w[near]
                 if len(data_xy) < 3:
@@ -178,7 +207,7 @@ def fit_road(seed: RoadSeed, ev: Evidence, rules: RuleBook, *, strip_factor: flo
         track = track_line(line, ev)
     if bridged:
         flags.append(
-            Flag("FR-VC-3:off_vector", seed.id, "FR-VC-3", f"registered line strayed over {REGISTER_MAX_M:.0f} m off the input vector; bridged, {rejected} measured centers ignored")
+            Flag("FR-VC-3:off_vector", seed.id, "FR-VC-3", f"registered line strayed over {REGISTER_MAX_M:.0f} m off the input vector or onto a road alongside (D-203); bridged, {rejected} measured centers ignored")
         )
     if data_xy is not None:
         # The registered line stands in, weakly, wherever no measured center is near

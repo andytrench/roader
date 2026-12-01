@@ -44,7 +44,7 @@ import shapely
 from roader.conflate.graph import RoadSeed
 from roader.conflate.register import Neighbour
 from roader.fit.median import _apply, split_twin_medians, taper_caps
-from roader.fit.road import RoadFit, fit_road
+from roader.fit.road import RoadFit, fit_road, least_half_width
 from roader.model.provenance import Provenance, Source
 from roader.model.schema import Crossing, Flag, Link, Road
 from roader.model.serialize import stable_id
@@ -302,18 +302,6 @@ def bound_tapers(fits: list[RoadFit], js: list[Junction], decks: dict | None = N
                 flags.append(Flag("FR-XS-1:taper_boundary", rid, "FR-XS-1", msg))
                 f.flags.append(flags[-1])
     return flags
-
-
-def least_half_width(seed: RoadSeed, rules) -> float:
-    """Half the narrowest pavement the road can have: tagged (or least) lane count at the rule's least lane width."""
-    counts = []
-    for span in seed.spans:
-        try:
-            counts.append(int(span.tags.get("lanes", "")))
-        except ValueError:
-            continue
-    lanes = min(counts) if counts else (1 if seed.oneway else 2)
-    return 0.5 * max(lanes, 1) * rules.get("lane.width", road_class=seed.road_class).low
 
 
 def _input_heading(seed: RoadSeed, end: str) -> float:
