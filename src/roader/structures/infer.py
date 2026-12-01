@@ -74,8 +74,8 @@ PIER_MAX_LENGTH_M = 3.0  # longer runs are a wall, a fascia or a hedge
 PIER_EDGE_PAD_M = 0.5  # oblique returns just outside the deck edge
 PIER_SNAP_M = 2.0  # an observed pier moves at most this far to clear the lower pavements
 BESIDE_BELOW_M = 2.0  # a road this far below the deck passes under it; nearer, it rides beside it (D-194)
-BESIDE_COARSE_M = 10.0
 BESIDE_STEP_M = 1.0
+ALONG_MAX_DEG = 35.0  # a road this close in direction to the deck over a span runs along beneath it (D-197)
 LOWER_PAD_M = 0.5
 # D-197 straddle bents: a road at least this far below the deck, within 35 degrees of it over a span, runs beneath it.
 STRADDLE_BELOW_M = 2.0
@@ -392,31 +392,43 @@ def _lowers_near(road: Road, fits: dict[str, RoadFit], extent, rules: RuleBook) 
 
 
 def beside_footprints(
-    upper: Road, others: list[Road], s0: float, s1: float, clearance: float, t: float, across: tuple[float, float]
+    upper: RoadFit, others: list[RoadFit], s0: float, s1: float, clearance: float, t: float, across: tuple[float, float], *, along_m: float
 ) -> list[tuple[float, float]]:
     """D-194: support-line stations (``s - t u``, D-025) of the deck over [s0, s1] that stand on another road's
-    pavement plus ``clearance``, for each road passing under or beside the deck within ``across`` at least
-    ``BESIDE_BELOW_M`` below it, crossed or not."""
+    pavement plus ``clearance``, for each road crossing under the deck within ``across`` at least
+    ``BESIDE_BELOW_M`` below it, whether or not a crossing names it.
+
+    A road running along beneath the deck, within ``ALONG_MAX_DEG`` of it over ``along_m`` (a span),
+    is left out: piers there are straddle bents (D-197)."""
     reach = max(-across[0], across[1])
-    box = np.array([upper.alignment.offset_point(s, u) for s in np.linspace(s0, s1, max(2, math.ceil((s1 - s0) / BESIDE_COARSE_M) + 1)) for u in across])
-    lo, hi = box.min(axis=0), box.max(axis=0)
+    edge = np.vstack([upper.line.offset_point(np.linspace(s0, s1, max(2, math.ceil((s1 - s0) / BESIDE_STEP_M) + 1)), u) for u in across])
+    lo, hi = edge.min(axis=0), edge.max(axis=0)
     out = []
-    for road in others:
+    for f in others:
+        road, line = f.road, f.line
         xs = road.cross_section
-        pad = BESIDE_COARSE_M + clearance + max(max(k.value for k in xs.width_left.knots), max(k.value for k in xs.width_right.knots))
-        coarse = np.arange(0.0, road.length + BESIDE_COARSE_M, BESIDE_COARSE_M).clip(0.0, road.length)
-        near = [s for s in coarse if np.all(np.abs(np.clip(road.alignment.offset_point(s, 0.0), lo, hi) - road.alignment.offset_point(s, 0.0)) <= pad)]
-        stations = []
-        for sc in near:
-            for s in np.arange(max(sc - BESIDE_COARSE_M, 0.0), min(sc + BESIDE_COARSE_M, road.length) + 1e-9, BESIDE_STEP_M):
-                wl, wr = xs.width_left(s) + clearance, xs.width_right(s) + clearance
-                for u in [*np.arange(-wr, wl, BESIDE_STEP_M), wl]:
-                    ps, pv = upper.alignment.project(*road.alignment.offset_point(s, u))
-                    sup = ps - t * pv
-                    if across[0] <= pv <= across[1] and s0 <= sup <= s1 and abs(pv) <= reach and upper.profile.z(ps) - road.profile.z(s) >= BESIDE_BELOW_M:
-                        stations.append(sup)
-        if stations:
-            out.append((min(stations), max(stations)))
+        widest = max(max(k.value for k in xs.width_left.knots), max(k.value for k in xs.width_right.knots)) + clearance
+        s = np.arange(0.0, road.length + 1e-9, BESIDE_STEP_M)
+        c = line.point(s)
+        s = s[np.all((c >= lo - widest - BESIDE_STEP_M) & (c <= hi + widest + BESIDE_STEP_M), axis=1)]
+        if s.size == 0:
+            continue
+        n = 2 * math.ceil(widest / BESIDE_STEP_M) + 1
+        frac = np.linspace(-1.0, 1.0, n)
+        wl, wr = _pw(xs.width_left, s) + clearance, _pw(xs.width_right, s) + clearance
+        u = np.where(frac[None, :] < 0.0, frac[None, :] * wr[:, None], frac[None, :] * wl[:, None])
+        S = np.repeat(s, n)
+        ps, pv, ok = upper.line.project(line.offset_point(S, u.ravel()), max_dist=reach + BESIDE_STEP_M)
+        sup = ps - t * pv
+        under = ok & (pv >= across[0]) & (pv <= across[1]) & (sup >= s0) & (sup <= s1)
+        under &= _profile_z(upper.road.profile, ps) - _profile_z(road.profile, S) >= BESIDE_BELOW_M
+        if not under.any():
+            continue
+        rows = under.reshape(-1, n).any(axis=1)
+        dh = np.abs(np.remainder(line.heading(s[rows]) - upper.line.heading(upper.line.project(line.point(s[rows]))[0]) + 0.5 * np.pi, np.pi) - 0.5 * np.pi)
+        if np.count_nonzero(dh <= math.radians(ALONG_MAX_DEG)) * BESIDE_STEP_M >= along_m:
+            continue
+        out.append((float(sup[under].min()), float(sup[under].max())))
     return out
 
 
@@ -727,8 +739,9 @@ def infer_structure(
     across = (-edge_r, edge_l)
     # D-194: every other road under or beside the deck keeps its piers off its pavement and clear zone too.
     crossed = {c.lower_road for c in on}
-    others = [f.road for rid, f in sorted(fits.items()) if rid != road.id and rid not in crossed]
-    beside = beside_footprints(road, others, extent.s_start, extent.s_end, 0.0, capped(t, hold, mid), across)
+    others = [f for rid, f in sorted(fits.items()) if rid != road.id and rid not in crossed]
+    span, _ = rules.fill("structure.even_span", era=era)
+    beside = beside_footprints(upper, others, extent.s_start, extent.s_end, 0.0, capped(t, hold, mid), across, along_m=span)
     pavements = _merged([*(_footprint_on(upper, fits[c.lower_road], c, 0.0, t=capped(t, hold, c.upper_s), across=across) for c in on), *beside])
     observed: dict[float, tuple[ObservedPier, float]] = {}
     for p in seen:
@@ -737,9 +750,9 @@ def infer_structure(
             flags.append(Flag("FR-ST-3:observed_over_lane", sid, "FR-ST-3", f"{p.n_returns} pier-like returns at s={p.station:.1f} stand on a lower pavement with no clear place within {PIER_SNAP_M} m; not used"))
             continue
         observed[at] = (p, at - p.station)
-    beside_zones = beside_footprints(road, others, extent.s_start, extent.s_end, lateral, capped(t, hold, mid), across)
+    beside_zones = beside_footprints(upper, others, extent.s_start, extent.s_end, lateral, capped(t, hold, mid), across, along_m=span)
     if beside_zones:
-        flags.append(Flag("FR-ST-3:clear_of_roads_beside", sid, "FR-ST-3", f"piers kept off {len(beside_zones)} road(s) under or beside the deck it does not cross"))
+        flags.append(Flag("FR-ST-3:clear_of_roads_beside", sid, "FR-ST-3", f"piers kept off {len(beside_zones)} road(s) crossing under the deck with no crossing named"))
     zones = _merged([*(_footprint_on(upper, fits[c.lower_road], c, lateral, t=capped(t, hold, c.upper_s), across=across) for c in on), *beside_zones])
     piers = sorted(observed)
     inner = (extent.s_start + PIER_END_CLEAR_M, extent.s_end - PIER_END_CLEAR_M)
