@@ -89,12 +89,10 @@ from roader.structures import (
     twin_joints,
 )
 from roader.structures.held_skew import CAP_MIN, capped, held_skew
-from roader.structures.infer import _footprint_on, abutment_thickness
+from roader.structures.infer import _footprint_on, abutment_thickness, parapet_floor
 
 RULE_EXTENT_PAD_M = 1.0
 MAX_RELAYOUTS = 3  # D-171: layouts read for the skew the sweep holds
-SKEW_REACH_M = 15.0
-PARAPET_EDGE_GAP_M = 0.02  # keeps the parapet face and the pavement edge distinct sweep lines
 
 
 @dataclass
@@ -567,11 +565,7 @@ def _parapets_outside_pavement(road, barriers) -> None:
     for b in barriers:
         if b.kind != "parapet":
             continue
-        piece = road.cross_section.width_left if b.side == "left" else road.cross_section.width_right
-        # Skewed sweep stations sample the edge up to |tan(skew)| * width beyond the span.
-        a, c = b.s0 - SKEW_REACH_M, b.s1 + SKEW_REACH_M
-        stations = [a, c] + [k.s for k in piece.knots if a < k.s < c]
-        widest = max(piece(s) for s in stations) + PARAPET_EDGE_GAP_M
+        widest = parapet_floor(road, b.side, b.s0, b.s1)
         if b.offset_m < widest:
             b.offset_m = widest
             b.prov.flags.append("FR-SG-1:offset_at_pavement_edge")

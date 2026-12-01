@@ -74,6 +74,8 @@ PIER_EDGE_PAD_M = 0.5  # oblique returns just outside the deck edge
 PIER_SNAP_M = 2.0  # an observed pier moves at most this far to clear the lower pavements
 LOWER_PAD_M = 0.5
 PIER_OBSERVED_END_CLEAR_M = 10.0  # nearer groups are the spill slope rising above the lower road
+SKEW_REACH_M = 15.0  # skewed sweep stations sample a pavement edge up to |tan(skew)| * width beyond a span
+PARAPET_EDGE_GAP_M = 0.02  # keeps the parapet face and the pavement edge distinct sweep lines
 
 
 @dataclass
@@ -443,21 +445,25 @@ def parapet_fill(road, structure: Structure, existing: list[Barrier], rules: Rul
     their offset, height and widths carried along the deck, so two parapets never
     stand in one place.
     """
-    era = era_of(structure.year_built)
+    return _planned_parapets(road, structure.s_start, structure.s_end, structure.year_built, existing, rules)
+
+
+def _planned_parapets(road, s_start: float, s_end: float, year: int | None, existing: list[Barrier], rules: RuleBook) -> list[Barrier]:
+    era = era_of(year)
     out = []
     for side in ("left", "right"):
-        seen = [b for b in existing if b.side == side and b.kind == "parapet" and b.s1 > structure.s_start and b.s0 < structure.s_end]
-        covered = sum(max(0.0, min(b.s1, structure.s_end) - max(b.s0, structure.s_start)) for b in seen)
-        if covered >= 0.5 * (structure.s_end - structure.s_start):
+        seen = [b for b in existing if b.side == side and b.kind == "parapet" and b.s1 > s_start and b.s0 < s_end]
+        covered = sum(max(0.0, min(b.s1, s_end) - max(b.s0, s_start)) for b in seen)
+        if covered >= 0.5 * (s_end - s_start):
             continue
         height, prov = rules.fill("parapet.height", era=era)
         base, _ = rules.fill("parapet.base_width", era=era)
         top, _ = rules.fill("parapet.top_width", era=era)
         piece = road.cross_section.width_left if side == "left" else road.cross_section.width_right
-        offset = float(piece(0.5 * (structure.s_start + structure.s_end)))
+        offset = float(piece(0.5 * (s_start + s_end)))
         # Outside any curb or walkway measured on this side of the deck.
         for b in existing:
-            if b.side == side and b.kind == "curb" and b.s1 >= structure.s_start and b.s0 <= structure.s_end:
+            if b.side == side and b.kind == "curb" and b.s1 >= s_start and b.s0 <= s_end:
                 offset = max(offset, b.offset_m + b.base_width_m)
         if seen:
             longest = max(seen, key=lambda b: (b.s1 - b.s0, b.id))
@@ -465,15 +471,15 @@ def parapet_fill(road, structure: Structure, existing: list[Barrier], rules: Rul
             prov = dataclasses.replace(prov, flags=[*prov.flags, f"FR-ST-5:parapet_extended_from:{longest.id}"])
             for b in seen:
                 existing.remove(b)
-                for a, c in ((b.s0, structure.s_start), (structure.s_end, b.s1)):
+                for a, c in ((b.s0, s_start), (s_end, b.s1)):
                     if c - a > 1.0:  # the observed parapet runs on past the deck
                         existing.append(dataclasses.replace(b, id=stable_id("br", b.id, round(a, 1)), s0=a, s1=c))
         out.append(
             Barrier(
-                stable_id("br", road.id, side, round(structure.s_start, 0), "rule"),
+                stable_id("br", road.id, side, round(s_start, 0), "rule"),
                 side,
-                structure.s_start,
-                structure.s_end,
+                s_start,
+                s_end,
                 offset,
                 height,
                 base,
@@ -483,6 +489,35 @@ def parapet_fill(road, structure: Structure, existing: list[Barrier], rules: Rul
             )
         )
     return out
+
+
+def parapet_floor(road, side: str, s0: float, s1: float) -> float:
+    """Least offset of a parapet over [s0, s1]: its inner face never cuts into the pavement it bounds."""
+    piece = road.cross_section.width_left if side == "left" else road.cross_section.width_right
+    a, c = s0 - SKEW_REACH_M, s1 + SKEW_REACH_M
+    stations = [a, c] + [k.s for k in piece.knots if a < k.s < c]
+    return max(piece(s) for s in stations) + PARAPET_EDGE_GAP_M
+
+
+def _max_width(piece, extent: StructureExtent) -> float:
+    return max(piece(s) for s in [extent.s_start, extent.s_end, *(k.s for k in piece.knots if extent.s_start < k.s < extent.s_end)])
+
+
+def _swept_edges(road, extent: StructureExtent, deck_barriers: list[Barrier], barriers: list[Barrier], overhang: float, rules: RuleBook, year: int | None) -> tuple[float, float]:
+    """Widest right and left deck edge the solids will sweep (D-140): the pavement or the parapets on the deck,
+    those ``parapet_fill`` adds included, plus the overhang the pipeline widens to fit them (FR-XS-5)."""
+    xs = road.cross_section
+    mid = 0.5 * (extent.s_start + extent.s_end)
+    faces = []
+    for b in [*deck_barriers, *_planned_parapets(road, extent.s_start, extent.s_end, year, list(barriers), rules)]:
+        offset = max(b.offset_m, parapet_floor(road, b.side, extent.s_start, extent.s_end)) if b.kind == "parapet" else b.offset_m
+        faces.append((b.side, offset + b.base_width_m))
+    over = max([overhang, *(face - (xs.width_left if side == "left" else xs.width_right)(mid) + 0.05 for side, face in faces)])
+    edges = []
+    for side, piece in (("right", xs.width_right), ("left", xs.width_left)):
+        zone = max((face for sd, face in faces if sd == side), default=0.0)
+        edges.append(max(_max_width(piece, extent), zone) + over)
+    return edges[0], edges[1]
 
 
 def infer_structure(
@@ -532,10 +567,12 @@ def infer_structure(
     # roads' clear zones and only in gaps no observed pier stands in; then even spacing.
     t = math.tan(skew)
     mid = 0.5 * (extent.s_start + extent.s_end)
-    seen = _pier_returns(upper, ev, extent, overhang, [(fits[c.lower_road], fits[c.lower_road].road.profile.z(c.lower_s)) for c in on], capped(t, hold, mid))
-    need = col_w / max(math.cos(skew), 0.2) + 0.5
     xs = road.cross_section
-    across = (-xs.width_right(mid) - overhang, xs.width_left(mid) + overhang)
+    edge_r, edge_l = _swept_edges(road, extent, deck_barriers, barriers, overhang, rules, year)
+    reach = max(edge_l - _max_width(xs.width_left, extent), edge_r - _max_width(xs.width_right, extent), overhang)
+    seen = _pier_returns(upper, ev, extent, reach, [(fits[c.lower_road], fits[c.lower_road].road.profile.z(c.lower_s)) for c in on], capped(t, hold, mid))
+    need = col_w / max(math.cos(skew), 0.2) + 0.5
+    across = (-edge_r, edge_l)
     pavements = _merged([_footprint_on(upper, fits[c.lower_road], c, 0.0, t=capped(t, hold, c.upper_s), across=across) for c in on])
     observed: dict[float, tuple[ObservedPier, float]] = {}
     for p in seen:
