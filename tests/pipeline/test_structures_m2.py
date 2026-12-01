@@ -1024,3 +1024,42 @@ def test_d197_straddle_bent_columns_render_where_the_model_puts_them():
     centre = cols[0].vertices[:, :2].mean(axis=0)
     _s, u = eb.alignment.project(float(centre[0]), float(centre[1]))
     assert u == pytest.approx(3.0, abs=0.05)
+
+
+def test_d197_straddle_columns_are_laid_out_again_inside_a_deck_cut_by_a_twin_joint():
+    """New Orleans r2: straddle bents laid out under the pavement stood outside I-10 SB's deck once a
+    twin joint cut it 3.2 m inside its pavement edge, and the road was dropped (FR-EX-1, D-134, D-197)."""
+    import dataclasses
+
+    from roader.model.geometry import Knot, Piecewise
+    from roader.rules import RuleBook
+    from roader.structures import refit_straddles
+    from roader.structures.infer import straddle_columns
+
+    model, eb, along, roads = _viaduct_over_a_street_along()
+    model.roads.append(along)
+    st = next(x for x in model.structures if x.carried_road == eb.id)
+    s = eb.alignment.project(40.0, -9.0)[0]
+    lowers = [(r, 1.2) for r in [*roads, along] if r is not eb]
+    offsets = straddle_columns(eb, lowers, s, 0.0, 1.2, 2.0)
+    assert max(offsets) > 2.5  # a column under the deck's left 3 m
+    pier = dataclasses.replace(
+        st.supports[0], id="sp_straddle", station=s, kind="pier", n_columns=len(offsets), column_width_m=1.2, cap_depth_m=1.2, cap_width_m=1.5,
+        column_offsets_m=offsets,
+    )
+    st.supports = sorted([*st.supports, pier], key=lambda sp: sp.station)
+    own = st.deck.overhang_at("left", s)
+    st.deck.overhang_left_at = Piecewise([Knot(q, v, st.deck.prov) for q, v in ((s - 20.0, own), (s - 10.0, -3.0), (s + 10.0, -3.0), (s + 20.0, own))])  # a twin joint's cut
+    eb.cross_section.barriers = [b for b in eb.cross_section.barriers if b.side == "right"]  # none along the joint
+    fits = {
+        r.id: SimpleNamespace(road=r, line=SimpleNamespace(xy=np.array([r.alignment.offset_point(q, 0.0) for q in np.arange(0.0, r.length, 2.0)]), seg_len=np.array([2.0])))
+        for r in model.roads
+    }
+    refit_straddles(model.structures, fits, RuleBook.load())
+    radius = 0.5 * 1.2 / math.cos(math.pi / 8.0)
+    assert pier.column_offsets_m and max(pier.column_offsets_m) <= 5.5 - 3.0 - radius
+    assert all(b - a > 2.0 * radius for a, b in zip(pier.column_offsets_m, pier.column_offsets_m[1:], strict=False))
+    failures = []
+    meshes = generate(model, failures=failures)
+    assert not failures, [f.message for f in failures]
+    assert any(m.id.startswith("sp_straddle:pier_column") for m in meshes)

@@ -85,6 +85,7 @@ from roader.structures import (
     infer_structure,
     open_ends,
     parapet_fill,
+    refit_straddles,
     spui_decks,
     twin_joints,
 )
@@ -240,6 +241,7 @@ def run_pipeline(
         out.extend(twin_joints(structures, roads, crossings, links))
         out.extend(spui_decks(structures, roads, crossings))
         out.extend(open_ends(structures, roads, links))
+        out.extend(refit_straddles(structures, by_id, rules))
         out.extend(classify_medians(fits, ev))
 
         slopes = []

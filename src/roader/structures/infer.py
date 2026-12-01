@@ -293,6 +293,7 @@ def straddle_columns(
     span: float = 35.0,
     overhang: float = 0.0,
     samples: dict[str, tuple[np.ndarray, float]] | None = None,
+    edges: tuple[float, float] | None = None,
 ) -> list[float] | None:
     """D-197: column offsets of a pier at ``s`` whose support line (``s + t u``, D-025) meets the pavement of
     a road running along beneath the deck (within 35 degrees of it at the pier and half a ``span`` either
@@ -302,6 +303,7 @@ def straddle_columns(
     clearance, spread evenly at most ``per_col`` apart. The line is read across the deck (pavement plus
     ``overhang``); columns stand under the pavement. ``samples``: plan points of each lower road with its
     half width and clearance as padding (``_lowers_near``), to skip roads far from the line.
+    ``edges``: the deck's right and left edge offsets, when a twin joint has cut it inside the pavement.
     None: no road runs along beneath, an ordinary bent; []: no stretch takes a column, the pier is not placed.
     """
     xs = road.cross_section
@@ -346,6 +348,8 @@ def straddle_columns(
     radius = 0.5 * col_w / math.cos(math.pi / 8.0)
     out: list[float] = []
     under = (us >= -wr) & (us <= wl)
+    if edges is not None:
+        under &= (us >= edges[0]) & (us <= edges[1])
     free = np.flatnonzero(~blocked & under)
     if free.size == 0:
         return out
@@ -355,12 +359,12 @@ def straddle_columns(
         hi = b - radius - (STRADDLE_EDGE_M if run[-1] == us.size - 1 or not under[run[-1] + 1] else 0.0)
         if hi < lo:
             continue
-        n = math.ceil((hi - lo) / per_col) + 1 if hi > lo else 1
+        n = math.ceil((hi - lo) / per_col) + 1 if hi - lo > 2.0 * radius + STRADDLE_EDGE_M else 1  # columns never touch
         out.extend([0.5 * (lo + hi)] if n == 1 else [lo + (hi - lo) * k / (n - 1) for k in range(n)])
     return sorted(out)
 
 
-def _lowers_near(road: Road, fits: dict[str, RoadFit], extent: StructureExtent, rules: RuleBook) -> tuple[list[tuple[Road, float]], dict[str, tuple[np.ndarray, float]]]:
+def _lowers_near(road: Road, fits: dict[str, RoadFit], extent, rules: RuleBook) -> tuple[list[tuple[Road, float]], dict[str, tuple[np.ndarray, float]]]:
     """Other roads whose plan box comes within reach of the deck, with their least lateral support clearance,
     and their line points padded by half width and clearance for ``straddle_columns`` (D-197)."""
     ss = np.append(np.arange(extent.s_start, extent.s_end, 10.0), extent.s_end)
@@ -886,4 +890,39 @@ def continued_joints(structures: list[Structure], roads: dict[str, Road], links:
                 "FR-VC-4:continued", st.id, "FR-VC-4",
                 f"deck carried on across the continue joint at s={s:.1f} of {st.carried_road} onto {other}; abutment {', '.join(sp.id for sp in drop)} left out",
             ))
+    return flags
+
+
+def refit_straddles(structures: list[Structure], fits: dict[str, RoadFit], rules: RuleBook) -> list[Flag]:
+    """D-197 on the final deck: twin joints, SPUI decks and taper bounds (D-104, D-134) move deck edges and
+    widths after the piers are laid out, so straddle bent columns are laid out again inside the deck as built.
+    A pier left with no stretch is not placed."""
+    flags: list[Flag] = []
+    for st in structures:
+        piers = [sp for sp in st.supports if sp.kind == "pier" and sp.column_offsets_m]
+        if not piers:
+            continue
+        road = fits[st.carried_road].road
+        era = era_of(st.year_built)
+        per_col, _ = rules.fill("bent.width_per_column", era=era)
+        span, _ = rules.fill("structure.even_span", era=era)
+        lowers, samples = _lowers_near(road, fits, st, rules)
+        xs = road.cross_section
+        dropped = []
+        for sp in piers:
+            s, t = sp.station, math.tan(sp.skew_rad)
+            wr, wl = xs.width_right(s), xs.width_left(s)
+            right = min(st.deck.overhang_at("right", q) for q in (s, s - t * wr))
+            left = min(st.deck.overhang_at("left", q) for q in (s, s + t * wl))
+            reach = max(st.deck.overhang_at("right", s), st.deck.overhang_at("left", s), 0.0)
+            offs = straddle_columns(road, lowers, s, t, sp.column_width_m, per_col, span, reach, samples, edges=(-wr - right, wl + left))
+            if offs is None:
+                sp.column_offsets_m = None  # nothing beneath any more: an ordinary bent across the deck as built
+            elif offs:
+                sp.column_offsets_m, sp.n_columns = offs, len(offs)
+            else:
+                dropped.append(sp)
+        if dropped:
+            st.supports = [sp for sp in st.supports if sp not in dropped]
+            flags.append(Flag("FR-ST-3:straddle_bent", st.id, "FR-ST-3", f"{len(dropped)} straddle bents with no clear stretch under the deck as built not placed ({', '.join(sp.id for sp in dropped)})"))
     return flags
