@@ -69,6 +69,21 @@ def test_d186_ramp_under_a_street_bridge_is_not_fitted_onto_its_deck():
         assert out.gates[gate].passed, (gate, [v.message for v in out.gates[gate].violations][:3])
 
 
+def test_d186_a_refit_that_leaves_the_roads_at_one_level_is_not_kept(monkeypatch):
+    """Bellevue link 132147575: refit under Northeast 10th Street's bridge, it still met the deck 0.03 m
+    apart and lost its own climb, so its decks merged into one 589 m deck (AC-H1). A refit that neither
+    meets at grade nor clears keeps the first fit, flagged (D-186, FR-VC-2)."""
+    import roader.pipeline as P
+
+    monkeypatch.setattr(P, "_refit_below", lambda old, *a, **k: old)  # a refit that changes nothing
+    out = S.run_scene(S.ramp_under_street_bridge(), gates=False)
+    assert out.error is None, out.error
+    model = out.model
+    rp = next(r for r in model.roads if r.road_class == "motorway_link")
+    assert not any(f.code == "FR-VC-2:off_deck" for f in model.flags)
+    assert any(f.code == "FR-VC-2:off_deck_not_kept" and f.element_id == rp.id for f in model.flags)
+
+
 def test_d186_map_levels_name_the_deck_before_deck_runs():
     """Bellevue: link 132147575 runs on a long class-17 stretch through Northeast 10th Street's bridge
     (layer=1, bridge=yes); the map's levels say whose deck it is, and the link is the lower road (D-186, FR-CR-2)."""

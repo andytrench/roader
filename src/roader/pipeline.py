@@ -438,13 +438,27 @@ def _streets_off_decks(fits: list[RoadFit], js, ev: Evidence, rules: RuleBook, s
         masked = dataclasses.replace(ev, layer_label=np.where(mask, 3, ev.layer_label), layer_prob=np.where(mask, 0.0, ev.layer_prob))
         neighbours = [Neighbour(o.seed.line, least_half_width(o.seed, rules)) for o in fits if o.road.id != sid]
         try:
-            new = fit_road(old.seed, masked, rules, strip_factor=strip_factor, anchors=child_anchors(old.seed, js, fitted), neighbours=neighbours)
+            new = _refit_below(old, masked, rules, strip_factor=strip_factor, anchors=child_anchors(old.seed, js, fitted), neighbours=neighbours)
         except Exception as exc:  # noqa: BLE001 - keep the first fit, flagged (FR-EX-1, D-119)
             flags.append(element_failed(sid, "FR-VC-2", f"refit below the deck of {', '.join(decks)} failed; first fit kept", exc))
+            continue
+        # D-186: the refit is kept only where it parts the roads: at grade or clear by the structure depth, not still at one level.
+        again, _m, _f = find_crossings([new, *(by_id[d] for d in sorted({d for d, _c in hits[sid]}))])
+        close = [c for c in again if sid in (c.upper_road, c.lower_road) and abs(c.dz_m) < DECK_SHARE_DZ_M]
+        if close:
+            flags.append(Flag(
+                "FR-VC-2:off_deck_not_kept", sid, "FR-VC-2",
+                f"refit below the deck of {', '.join(decks)} still meets it {abs(close[0].dz_m):.2f} m apart; first fit kept",
+            ))
             continue
         fitted[sid] = new
         flags.append(Flag("FR-VC-2:off_deck", sid, "FR-VC-2", f"{old.road.name} met {', '.join(decks)} at deck level with no junction; refit with that deck's surface withheld"))
     return [fitted[f.road.id] for f in fits], flags
+
+
+def _refit_below(old: RoadFit, masked: Evidence, rules: RuleBook, **kw) -> RoadFit:
+    """The road refit from its own seed with a deck's surface withheld (D-144, D-186)."""
+    return fit_road(old.seed, masked, rules, **kw)
 
 
 def deck_owner(tags_upper: dict[str, str], tags_lower: dict[str, str], *, run_upper: float, run_lower: float) -> str:
