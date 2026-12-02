@@ -838,9 +838,8 @@ def infer_structure(
     return StructureResult(structure, on, flags, [float(x) for x in spans])
 
 
-def open_ends(structures: list[Structure], roads: dict[str, Road], links: list[Link]) -> list[Flag]:
-    """FR-ST-3/D-167: a deck ending within OPEN_END_M of an end of its road that no link continues
-    is cut by the unit boundary; the bridge runs on outside the unit, so that end has no abutment."""
+def joined_ends(roads: dict[str, Road], links: list[Link]) -> set[tuple[str, str]]:
+    """(road id, "start" | "end") of the road ends a link continues (D-167)."""
     joined: set[tuple[str, str]] = set()
     for lk in links:
         for rid, end, s in ((lk.from_road, lk.from_end, lk.from_s), (lk.to_road, lk.to_end, lk.to_s)):
@@ -850,6 +849,13 @@ def open_ends(structures: list[Structure], roads: dict[str, Road], links: list[L
             at = 0.0 if end == "start" else road.length
             if s is None or abs(s - at) <= OPEN_END_M:
                 joined.add((rid, end))
+    return joined
+
+
+def open_ends(structures: list[Structure], roads: dict[str, Road], links: list[Link]) -> list[Flag]:
+    """FR-ST-3/D-167: a deck ending within OPEN_END_M of an end of its road that no link continues
+    is cut by the unit boundary; the bridge runs on outside the unit, so that end has no abutment."""
+    joined = joined_ends(roads, links)
     flags: list[Flag] = continued_joints(structures, roads, links)
     for st in structures:
         road = roads.get(st.carried_road)

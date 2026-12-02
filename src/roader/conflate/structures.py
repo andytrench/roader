@@ -330,6 +330,47 @@ def absorb_diverging(
     return [e for k, e in enumerate(extents) if k not in dropped], shares, flags
 
 
+UNIT_EDGE_M = 50.0  # D-199: a measured deck end at most this far short of an open road end
+UNIT_EDGE_CLEAR_M = 2.0  # D-199: ... with the road at least the deck depth plus this above the ground
+UNIT_EDGE_GROUND_M = 3.0  # ground at a station: returns beside the road within this many metres along it
+
+
+def run_to_unit_edge(
+    e: StructureExtent,
+    length: float,
+    depth: float,
+    drop: tuple[np.ndarray, np.ndarray, np.ndarray],
+    open_ends: set[str],
+) -> StructureExtent | None:
+    """D-199: a deck whose measured end lies within UNIT_EDGE_M of a road end in ``open_ends`` (ends no link
+    continues), where the road stays at least ``depth`` + UNIT_EDGE_CLEAR_M above the ground (``side_drop``)
+    at every station between, was cut short by the edge of the data: it runs on to the road end, marked
+    ``clipped`` so that end is open (D-167). None when neither end runs on. Ground unseen anywhere on the
+    stretch does not show the road staying clear of it."""
+    st, dl, dr = drop
+
+    def clear(s0: float, s1: float) -> bool:
+        for s in st[(st >= s0) & (st <= s1)]:
+            m = np.abs(st - s) <= UNIT_EDGE_GROUND_M
+            vals = np.concatenate([dl[m], dr[m]])
+            vals = vals[np.isfinite(vals)]
+            if vals.size == 0 or -float(np.median(vals)) < depth + UNIT_EDGE_CLEAR_M:
+                return False
+        return True
+
+    runs = e.chained or [(e.s_start, e.s_end, e.method)]
+    first = min(runs, key=lambda r: (r[0], -METHOD_TRUST[r[2]]))[2]
+    last = max(runs, key=lambda r: (r[1], METHOD_TRUST[r[2]]))[2]
+    a, b = e.s_start, e.s_end
+    if "start" in open_ends and first != "rule" and 0.0 < a <= UNIT_EDGE_M and clear(0.0, a):
+        a = 0.0
+    if "end" in open_ends and last != "rule" and 0.0 < length - b <= UNIT_EDGE_M and clear(b, length):
+        b = length
+    if (a, b) == (e.s_start, e.s_end):
+        return None
+    return StructureExtent(e.road_id, a, b, e.method, e.geom, e.class17, e.one_sided, list(e.chained), True)
+
+
 def _clamped(e: StructureExtent, length: float) -> StructureExtent:
     a, b = max(e.s_start, 0.0), min(e.s_end, length)
     if a == e.s_start and b == e.s_end:

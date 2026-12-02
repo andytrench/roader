@@ -57,6 +57,7 @@ from roader.conflate.structures import (
     continue_ends,
     cover_crossed_roads,
     find_extents,
+    run_to_unit_edge,
     side_drop,
 )
 from roader.conflate.track import track_line
@@ -90,9 +91,15 @@ from roader.structures import (
     twin_joints,
 )
 from roader.structures.held_skew import CAP_MIN, capped, held_skew
-from roader.structures.infer import _footprint_on, abutment_thickness, parapet_floor
+from roader.structures.infer import (
+    _footprint_on,
+    abutment_thickness,
+    joined_ends,
+    parapet_floor,
+)
 
 RULE_EXTENT_PAD_M = 1.0
+RUN_FLAG = "FR-VC-4:run_to_unit_edge"
 MAX_RELAYOUTS = 3  # D-171: layouts read for the skew the sweep holds
 
 
@@ -211,9 +218,17 @@ def run_pipeline(
         by_id = {f.road.id: f for f in fits}
         roads = {f.road.id: f.road for f in fits}
         structures = []
+        joined = joined_ends(roads, links)
         for e in extents:
             try:
                 res = infer_structure(e, by_id[e.road_id], crossings, by_id, ev, rules, drops[e.road_id], barriers[e.road_id], hold=hold.get(e.road_id))
+                run = _run_to_unit_edge(e, extents, roads[e.road_id], res.structure.deck.depth_m, drops[e.road_id], joined)
+                if run is not None:
+                    was = (e.s_start, e.s_end)
+                    res = infer_structure(run, by_id[e.road_id], crossings, by_id, ev, rules, drops[e.road_id], barriers[e.road_id], hold=hold.get(e.road_id))
+                    e = run
+                    res.structure.prov.flags.append(RUN_FLAG)
+                    res.flags.append(Flag(RUN_FLAG, res.structure.id, "FR-VC-4", f"deck measured s={was[0]:.1f}-{was[1]:.1f} on {e.road_id} cut short by the unit edge; runs on to s={e.s_start:.1f}-{e.s_end:.1f} (D-199)"))
             except Exception as exc:  # noqa: BLE001 - one structure never aborts the unit (FR-EX-1, D-119)
                 out.append(element_failed(e.road_id, "FR-ST-2", f"no structure for the {e.method} span s={e.s_start:.1f}-{e.s_end:.1f}", exc))
                 continue
@@ -456,6 +471,18 @@ def _buildable_fills(model: RoadModel) -> list[Flag]:
         ss.kind, ss.ratio = "none", 0.0
         out.append(Flag("L4:fill_unbuildable", ss.id, "FR-OC-3", f"fill written as none: {reason}"))
     return out
+
+
+def _run_to_unit_edge(e, extents, road, depth, drop, joined) -> StructureExtent | None:
+    """D-199 for one extent: the stretch it runs on over holds no other extent of its road."""
+    ends = {end for end in ("start", "end") if (road.id, end) not in joined}
+    run = run_to_unit_edge(e, road.length, depth, drop, ends) if ends else None
+    if run is None:
+        return None
+    others = [x for x in extents if x is not e and x.road_id == e.road_id]
+    if any(x.s_end > run.s_start and x.s_start < e.s_start for x in others) or any(x.s_start < run.s_end and x.s_end > e.s_end for x in others):
+        return None
+    return run
 
 
 def _skew_caps(structures, hold) -> bool:
