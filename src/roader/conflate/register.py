@@ -263,10 +263,11 @@ def cross_profiles(
 
 @dataclass
 class Neighbour:
-    """Another road's input centerline and the least half-width its pavement can have."""
+    """Another road's input centerline, the least half-width its pavement can have and its road class ("" unknown)."""
 
     line: Polyline
     half_width_m: float
+    road_class: str = ""
 
 
 NEIGHBOUR_STEP_M = 2.0

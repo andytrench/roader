@@ -153,7 +153,7 @@ def fit_network(
             for sid in ids:
                 seed = by_id[sid]
                 anchors = child_anchors(seed, js, fitted)
-                neighbours = [Neighbour(other.line, halves[other.id]) for other in seeds if other.id != sid]
+                neighbours = [Neighbour(other.line, halves[other.id], other.road_class) for other in seeds if other.id != sid]
                 tasks.append((seed, tuple(anchors), neighbours))
                 used[sid] = (tuple(anchors), neighbours)
             done = None

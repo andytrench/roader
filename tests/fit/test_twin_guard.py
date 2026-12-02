@@ -52,6 +52,17 @@ def test_d203_input_lines_closer_than_both_half_widths_are_not_apart():
     assert _guard(reg, own, [parent], HALF) is reg
 
 
+def test_d203_twins_share_a_road_class():
+    """Wright County: I-94 westbound's center at a ramp diverge sits on pavement it shares with the ramp,
+    nearer the ramp's input line 10 m away; bridging it parted I-94 from the shared pavement (AC-H1)."""
+    own = _line(0.0)
+    reg = _wander(5.5)
+    ramp = Neighbour(_line(10.3), HALF, "motorway_link")
+    assert _guard(reg, own, [ramp], 2 * HALF, "motorway") is reg
+    twin = Neighbour(_line(10.3), HALF, "motorway")
+    assert _guard(reg, own, [twin], 2 * HALF, "motorway") is not reg
+
+
 def test_d203_a_crossing_road_is_not_alongside():
     own = _line(0.0)
     x = np.full(801, 200.0)

@@ -109,10 +109,11 @@ def least_half_width(seed: RoadSeed, rules) -> float:
     return 0.5 * max(lanes, 1) * rules.get("lane.width", road_class=seed.road_class).low
 
 
-def _within(seed_line: Polyline, xy: np.ndarray, neighbours=(), half: float = 0.0) -> np.ndarray:
+def _within(seed_line: Polyline, xy: np.ndarray, neighbours=(), half: float = 0.0, road_class: str = "") -> np.ndarray:
     """Points within REGISTER_MAX_M of the input line, past its ends included (D-053), and no nearer the
-    input line of a road running alongside than this one's where the two lie farther apart than both
-    least half-widths (``half`` is this road's, D-203)."""
+    input line of a twin running alongside than this one's where the two lie farther apart than both
+    least half-widths (``half`` and ``road_class`` are this road's, D-203). A twin is of the same road
+    class: a mainline beside a ramp shares pavement with it at the diverge."""
     s, u, _ok = seed_line.project(xy)
     s, u = np.nan_to_num(s, nan=-np.inf), np.nan_to_num(u, nan=np.inf)
     good = (np.abs(u) <= REGISTER_MAX_M) & (s >= -REGISTER_MAX_M) & (s <= seed_line.length + REGISTER_MAX_M)
@@ -120,6 +121,8 @@ def _within(seed_line: Polyline, xy: np.ndarray, neighbours=(), half: float = 0.
     own_xy = seed_line.point(own_s)
     parallel_cos = math.cos(math.radians(NEIGHBOUR_PARALLEL_DEG))
     for nb in neighbours:
+        if road_class and nb.road_class and nb.road_class != road_class:
+            continue
         _sn, un, near = nb.line.project(xy, max_dist=REGISTER_MAX_M)
         if not near.any():
             continue
@@ -130,7 +133,7 @@ def _within(seed_line: Polyline, xy: np.ndarray, neighbours=(), half: float = 0.
     return good
 
 
-def _guard(reg: Polyline, seed_line: Polyline, neighbours=(), half: float = 0.0) -> Polyline:
+def _guard(reg: Polyline, seed_line: Polyline, neighbours=(), half: float = 0.0, road_class: str = "") -> Polyline:
     """The registered line, with stretches more than REGISTER_MAX_M off the input vector, or on a road alongside (D-203), bridged.
 
     Input vectors are a few meters off (spec section 3); a registered line further
@@ -139,7 +142,7 @@ def _guard(reg: Polyline, seed_line: Polyline, neighbours=(), half: float = 0.0)
     along the input line (FR-VC-3: a smooth correction).
     """
     s, u, _ok = seed_line.project(reg.xy)
-    good = _within(seed_line, reg.xy, neighbours, half)
+    good = _within(seed_line, reg.xy, neighbours, half, road_class)
     if good.all():
         return reg
     # The way off and back is not a measurement either: keep clear of it.
@@ -190,13 +193,13 @@ def fit_road(seed: RoadSeed, ev: Evidence, rules: RuleBook, *, strip_factor: flo
         prof = cross_profiles(lp, track.z_at, line.length, limits=corridor_limits(line, neighbours))
         reg, _st, mid, weight = register_line(line, prof)
         has = weight > 0
-        guarded = _guard(reg, seed.line, neighbours, half)
+        guarded = _guard(reg, seed.line, neighbours, half, seed.road_class)
         bridged = guarded is not reg
         if has.sum() >= 3:
             data_xy = line.offset_point(prof.s[has], mid[has])
             data_w = weight[has]
             if guarded is not reg:
-                near = _within(seed.line, data_xy, neighbours, half)
+                near = _within(seed.line, data_xy, neighbours, half, seed.road_class)
                 rejected = max(rejected, int((~near).sum()))
                 data_xy, data_w = data_xy[near], data_w[near]
                 if len(data_xy) < 3:
