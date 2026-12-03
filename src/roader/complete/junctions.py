@@ -1255,10 +1255,12 @@ def _shared(model: RoadModel, roads: dict[str, Road], full: dict[str, Polygon], 
     for group in _stretch_groups(stretches):
         names = sorted({r for st in group for r in (st.a, st.b)})
         try:
-            built, problem = _shared_group(model, roads, group, zone_map, covered, by_id, midway=True)
+            islands: list[Flag] = []
+            built, problem = _shared_group(model, roads, group, zone_map, covered, by_id, midway=True, islands=islands)
             if problem and "outline" in problem:
                 # Near-touching split vertices: give each overlap wholly to the narrower road instead.
-                built, fallback = _shared_group(model, roads, group, zone_map, covered, by_id, midway=False)
+                islands = []
+                built, fallback = _shared_group(model, roads, group, zone_map, covered, by_id, midway=False, islands=islands)
                 if not fallback:
                     flags.append(Flag("FR-SG-3:shared_to_narrower", names[0], "FR-SG-3",
                                       f"shared pavement of {names} could not be split midway ({problem}); the narrower road keeps it"))
@@ -1269,6 +1271,7 @@ def _shared(model: RoadModel, roads: dict[str, Road], full: dict[str, Polygon], 
         if problem:
             flags.append(Flag("FR-SG-3:shared_skipped", names[0], "FR-SG-3", f"shared pavement of {names} not split: {problem}"))
             continue
+        flags.extend(islands)
         for a in built:
             if a.id in by_id:
                 by_id[a.id] = a
@@ -1340,8 +1343,12 @@ def _merged_intervals(ivs: list[tuple[float, float]]) -> list[tuple[float, float
     return [(lo, hi) for lo, hi in out]
 
 
-def _shared_group(model, roads, group: list[_Stretch], zone_map, covered, by_id, *, midway: bool) -> tuple[list[JunctionArea], str]:
-    """Regions of one group of shared stretches; intervals keep off decks and carried spans (D-073, D-095)."""
+def _shared_group(model, roads, group: list[_Stretch], zone_map, covered, by_id, *, midway: bool,
+                  islands: list[Flag] | None = None) -> tuple[list[JunctionArea], str]:
+    """Regions of one group of shared stretches; intervals keep off decks and carried spans (D-073, D-095).
+
+    A part of a road's region cut off from its largest part goes to the region it touches longest, flagged in ``islands`` (D-206).
+    """
     names = sorted({r for st in group for r in (st.a, st.b)})
     per_road: dict[str, list[tuple[float, float]]] = {r: _merged_intervals([st.iv[r] for st in group if r in st.iv]) for r in names}
     keys_iv: list[tuple[str, tuple[float, float]]] = []
@@ -1389,16 +1396,39 @@ def _shared_group(model, roads, group: list[_Stretch], zone_map, covered, by_id,
                 given[kb].append(qa)
     touched = sorted(set(touched))
     beside = shapely.union_all([Polygon(by_id[j].outline, by_id[j].holes) for j in touched]) if touched else Polygon()
-    regions: list[tuple[str, float, float, Polygon]] = []
+    kept: dict[tuple[str, tuple[float, float]], Polygon] = {}
+    rest: dict[tuple[str, tuple[float, float]], list[Polygon]] = {}
     for key in keys:
         r, (lo, hi) = key
         parts = [g for g in given[key] if not g.is_empty]
         if not beside.is_empty and fps[key].intersects(beside):
             parts.append(beside)  # a partner beside a stretch that starts at an area stops at its outline (D-154)
         region = fps[key].difference(shapely.union_all(parts)) if parts else fps[key]
-        region = _largest(region)
-        if region is None:
+        pieces = sorted((g for g in shapely.get_parts(region) if g.geom_type == "Polygon" and g.area > SHARED_MIN_M2),
+                        key=lambda g: (-g.area, round(g.centroid.x, 3), round(g.centroid.y, 3)))
+        if not pieces:
             return [], f"{r} {lo:.1f}-{hi:.1f} is cut into pieces"
+        kept[key], rest[key] = pieces[0], pieces[1:]
+    # D-206: a smaller part goes to the region it shares the longest boundary with.
+    for key in keys:
+        r, (lo, hi) = key
+        for part in rest[key]:
+            touch = sorted((-part.boundary.intersection(kept[k].buffer(CONFORM_SNAP_M)).length, k) for k in keys if k != key)
+            if not touch or -touch[0][0] <= MIN_EDGE_M:
+                return [], f"{r} {lo:.1f}-{hi:.1f} is cut into pieces"
+            to = touch[0][1]
+            merged = _largest(shapely.union_all([kept[to], part.buffer(CONFORM_TOL_M, join_style="mitre")]).difference(kept[key]))
+            if merged is None or merged.geom_type != "Polygon":
+                return [], f"{r} {lo:.1f}-{hi:.1f} is cut into pieces"
+            kept[to] = merged
+            if islands is not None:
+                p = part.representative_point()
+                islands.append(Flag("FR-SG-3:shared_island", r, "FR-SG-3",
+                                    f"{part.area:.1f} m2 of {r}'s split at ({p.x:.1f}, {p.y:.1f}) lies past {to[0]}; given to its region (D-206)"))
+    regions: list[tuple[str, float, float, Polygon]] = []
+    for key in keys:
+        r, (lo, hi) = key
+        region = kept[key]
         if region.geom_type != "Polygon" or not region.is_valid:
             return [], f"{r} {lo:.1f}-{hi:.1f} gives no valid region"
         if not covered.is_empty and region.intersection(covered).area > 1e-4:

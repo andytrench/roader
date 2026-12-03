@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 import pytest
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from roader.complete.junctions import _conform, _snap_rings, build_junctions
@@ -689,3 +689,39 @@ def test_d173_a_region_at_a_skewed_deck_end_near_the_road_end_meets_the_squared_
     meshes = generate(model, failures=failures)
     assert not [f for f in failures if f.code == "FR-EX-1:element_failed"], [f.message for f in failures]
     _closed_ok(meshes)
+
+
+# ---------------------------------------------------------------- a split leaving a road an island (D-206)
+
+
+def _converging() -> tuple[RoadModel, Road, Road, Road]:
+    """Chandler's three converging ramps: ramp L bows in over the wide middle ramp M (10.6 m) until
+    M's left edge stands past L's own far edge; ramp R overlaps M's right side."""
+    radius, length = 800.0, 300.0
+    phi = 0.5 * length / radius
+    x0 = 150.0 - radius * math.sin(phi)
+    m = _road("m", [("line", 600.0, 0.0)], -150.0, 0.0, 0.0, 6.8, 3.8)
+    left = _road("l", [("arc", length, 1.0 / radius)], x0, 2.5 + radius * (1.0 - math.cos(phi)), -phi, 3.5, 3.5)
+    right = _road("r", [("arc", length, -1.0 / radius)], x0, -4.5 - radius * (1.0 - math.cos(phi)), phi, 3.5, 3.5)
+    return _model([m, left, right]), m, left, right
+
+
+def test_d206_an_island_of_a_split_goes_to_the_neighbour_it_touches_longest():
+    """The midway split leaves M a strip beyond L. The strip goes to L's region, so the three-road split is
+    built, not skipped with the pavements swept through each other (FR-SG-3, FR-SV-7, AC-H1, D-070, D-175, D-206)."""
+    model, m, left, _right = _converging()
+    codes = [f.code for f in model.flags]
+    assert "FR-SG-3:shared_skipped" not in codes and "FR-SV-7:pavement_overlap" not in codes
+    islands = [f for f in model.flags if f.code == "FR-SG-3:shared_island"]
+    assert len(islands) == 1 and islands[0].element_id == m.id and left.id in islands[0].message
+    shared = [jn for jn in model.junctions if jn.kind == "shared"]
+    polys = {jn.road_ids[0]: Polygon(jn.outline, jn.holes) for jn in shared}
+    assert sorted(polys) == sorted(r.id for r in model.roads)
+    assert all(p.is_valid and p.geom_type == "Polygon" for p in polys.values())
+    island = (150.0, 6.4)  # M's pavement past L's left edge (y = 6.0) at L's nearest approach
+    assert polys[left.id].contains(Point(island)) and not polys[m.id].contains(Point(island))
+    ids = sorted(polys)
+    for i, a in enumerate(ids):
+        for b in ids[i + 1 :]:
+            assert polys[a].intersection(polys[b]).area < 1e-6, (a, b)
+    _closed_ok(generate(model))
