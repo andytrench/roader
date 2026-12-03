@@ -65,3 +65,14 @@ def test_d199_a_rule_end_is_not_measured_and_does_not_run_on():
     chained = StructureExtent("rd_up", 20.0, 300.0, "rule", None, None, chained=[(20.0, 120.0, "class17"), (200.0, 300.0, "rule")])
     assert run_to_unit_edge(chained, LENGTH, DEPTH, _drop(8.5), {"start", "end"}).s_start == 0.0
     assert run_to_unit_edge(chained, LENGTH, DEPTH, _drop(8.5), {"end"}) is None
+
+
+def test_d199_a_twin_deck_beside_the_road_is_not_the_ground():
+    """New Orleans I-10 SB: the band left of the deck reads the NB deck beside it, level with the road;
+    the ground is the deepest side seen (as for the elevated test, FR-VC-4)."""
+    st, dl, dr = _drop(7.0)
+    dl[:] = 0.1
+    run = run_to_unit_edge(_extent(9.5, 372.0), LENGTH, DEPTH, (st, dl, dr), {"start"})
+    assert run is not None and run.s_start == 0.0
+    dr[:] = np.nan  # only the twin seen: the ground is unseen
+    assert run_to_unit_edge(_extent(9.5, 372.0), LENGTH, DEPTH, (st, dl, dr), {"start"}) is None

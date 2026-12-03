@@ -343,8 +343,8 @@ def run_to_unit_edge(
     open_ends: set[str],
 ) -> StructureExtent | None:
     """D-199: a deck whose measured end lies within UNIT_EDGE_M of a road end in ``open_ends`` (ends no link
-    continues), where the road stays at least ``depth`` + UNIT_EDGE_CLEAR_M above the ground (``side_drop``)
-    at every station between, was cut short by the edge of the data: it runs on to the road end, marked
+    continues), where the road stays at least ``depth`` + UNIT_EDGE_CLEAR_M above the ground (``side_drop``,
+    the deepest side seen: a twin deck beside the road is not the ground) at every station between, was cut short by the edge of the data: it runs on to the road end, marked
     ``clipped`` so that end is open (D-167). None when neither end runs on. Ground unseen anywhere on the
     stretch does not show the road staying clear of it."""
     st, dl, dr = drop
@@ -354,7 +354,7 @@ def run_to_unit_edge(
             m = np.abs(st - s) <= UNIT_EDGE_GROUND_M
             vals = np.concatenate([dl[m], dr[m]])
             vals = vals[np.isfinite(vals)]
-            if vals.size == 0 or -float(np.median(vals)) < depth + UNIT_EDGE_CLEAR_M:
+            if vals.size == 0 or -float(vals.min()) < depth + UNIT_EDGE_CLEAR_M:
                 return False
         return True
 
