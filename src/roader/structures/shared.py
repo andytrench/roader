@@ -33,6 +33,8 @@ from roader.model.schema import (
     SharedSpan,
     Structure,
 )
+from roader.rules import RuleBook
+from roader.structures.infer import rule_deck_sides
 
 TWIN_STEP_M = 1.0
 TWIN_MIN_SAMPLES = 5
@@ -58,6 +60,8 @@ CLEAR_STEP_M = 0.5
 CLEAR_TOL_M = 1e-3
 RESTORE_MIN_M = 5.0  # a dropped run reaching less than this past the sideways exit is not restored (D-185)
 RIDE_MAX_DZ_M = 1.0  # a deck this close to a road's level carries it where its section stands on it (D-213)
+GROUND_LEVEL_DZ_M = 2.0  # a road on the ground this close in height beside a restored run is at its level (D-214)
+GROUND_STEP_M = 1.0
 FOOTPRINT_STEP_M = 1.0
 BOX_STEP_M = 5.0
 PROFILE_TOL_M = 0.002  # a per-station joint overhang is thinned to this, never above a sampled value
@@ -434,7 +438,8 @@ def attach_shared(
     roads: dict[str, Road],
     barriers: dict[str, list[Barrier]],
     crossings: list[Crossing],
-    restored: list[tuple[StructureExtent, float]] | None = None,
+    restored: list[tuple[StructureExtent, float | None]] | None = None,
+    rules: RuleBook | None = None,
 ) -> list[Flag]:
     """Record on each parent structure the stretch of every road riding its deck (FR-CR-3).
 
@@ -447,9 +452,12 @@ def attach_shared(
 
     A road whose own run was dropped for riding the deck rides it only until it has
     left the deck sideways; the rest of that run is appended to ``restored`` as its
-    own structure, with the station of the open joint where it leaves (D-185).
+    own structure, with the station of the open joint where it leaves (D-185). With
+    ``rules``, a stretch beside a road on the ground at its level inside the deck's reach
+    stays on the ground; a piece past it has no open joint (None, D-214).
     """
     flags: list[Flag] = []
+    candidates: list[tuple[StructureExtent, float, Road]] = []
     for sh in shares:
         st = next((s for s in structures if s.carried_road == sh.parent_road and s.s_start - 1.0 <= sh.parent_s <= s.s_end + 1.0), None)
         if st is None:
@@ -478,8 +486,7 @@ def attach_shared(
                     start = o_end
                 if (sh.run_end - start) * sh.toward >= RESTORE_MIN_M:
                     lo, hi = sorted((start, sh.run_end))
-                    if restored is not None:
-                        restored.append((dataclasses.replace(sh.run, s_start=lo, s_end=hi), start))
+                    candidates.append((dataclasses.replace(sh.run, s_start=lo, s_end=hi), start, child))
                     flags.append(
                         Flag("FR-CR-3:left_deck_sideways", child.id, "FR-CR-3", f"leaves the deck of {st.id} sideways at s={side_end:.1f}; its own structure resumes over s={lo:.1f}-{hi:.1f}")
                     )
@@ -499,7 +506,87 @@ def attach_shared(
             flags.append(
                 Flag("FR-CR-3:shared_deck_too_narrow", st.id, "FR-CR-3", f"{child.id} pavement leaves the deck sideways by up to {outside:.2f} m on its shared stretch s={a:.1f}-{b:.1f}")
             )
+    if restored is None:
+        return flags
+    pending: dict[str, list[tuple[float, float]]] = {}
+    for e, _joint, _child in candidates:
+        pending.setdefault(e.road_id, []).append((e.s_start, e.s_end))
+    for e, joint, child in candidates:
+        if rules is None:
+            restored.append((e, joint))
+            continue
+        pieces, ground = _off_ground(e, child, roads, structures, barriers, rules, pending)
+        for a, b in pieces:
+            restored.append((dataclasses.replace(e, s_start=a, s_end=b), joint if a <= joint <= b else None))
+        for (a, b), who in ground:
+            flags.append(
+                Flag("FR-CR-3:beside_ground_road", child.id, "FR-CR-3", f"not restored over s={a:.1f}-{b:.1f}: {', '.join(who)} on the ground at its level inside its deck's reach (D-214)")
+            )
     return flags
+
+
+def _on_structure(rid: str, s: float, structures: list[Structure], pending: dict[str, list[tuple[float, float]]]) -> bool:
+    """``rid`` at ``s`` stands on a deck: its own, one it rides, or a run about to be restored (D-214)."""
+    for st in structures:
+        if st.carried_road == rid and st.s_start <= s <= st.s_end:
+            return True
+        if any(sp.road_id == rid and sp.s_start <= s <= sp.s_end for sp in st.shared):
+            return True
+    return any(a <= s <= b for a, b in pending.get(rid, []))
+
+
+def _off_ground(
+    e: StructureExtent,
+    child: Road,
+    roads: dict[str, Road],
+    structures: list[Structure],
+    barriers: dict[str, list[Barrier]],
+    rules: RuleBook,
+    pending: dict[str, list[tuple[float, float]]],
+) -> tuple[list[tuple[float, float]], list[tuple[tuple[float, float], list[str]]]]:
+    """D-214: the pieces of a restored run with no road on the ground at its level (GROUND_LEVEL_DZ_M) standing
+    inside the deck the rules would build on it, at least RESTORE_MIN_M long; and the stretches left on the ground
+    with the roads beside them."""
+    (face_r, ov_r), (face_l, ov_l) = rule_deck_sides(child, e, barriers.get(child.id, []), rules)
+    xs = child.cross_section
+    ss = np.append(np.arange(e.s_start, e.s_end, GROUND_STEP_M), e.s_end)
+    pts, owner = [], []
+    for i, s in enumerate(ss.tolist()):
+        er = max(xs.width_right(s), face_r) + ov_r
+        el = max(xs.width_left(s), face_l) + ov_l
+        for u in np.linspace(-er, el, max(3, math.ceil((er + el) / GROUND_STEP_M) + 1)).tolist():
+            pts.append(child.alignment.offset_point(s, u))
+            owner.append(i)
+    xy, owner = np.array(pts), np.array(owner)
+    zc = np.array([child.profile.z(s) for s in ss.tolist()])[owner]
+    hit = np.zeros(ss.size, dtype=bool)
+    who: list[set[str]] = [set() for _ in ss]
+    for rid, road in sorted(roads.items()):
+        if rid == child.id:
+            continue
+        oxs = road.cross_section
+        half = max(max(k.value for k in oxs.width_left.knots), max(k.value for k in oxs.width_right.knots))
+        near = np.flatnonzero(road.alignment.near(xy, half))
+        if near.size == 0:
+            continue
+        so, uo = road.alignment.project_many(xy[near])
+        for k, a, b in zip(near.tolist(), so.tolist(), uo.tolist(), strict=True):
+            if hit[owner[k]] and rid in who[owner[k]]:
+                continue
+            if not (0.0 < a < road.length and -oxs.width_right(a) <= b <= oxs.width_left(a)):
+                continue
+            if abs(zc[k] - road.surface_z(a, b)) > GROUND_LEVEL_DZ_M or _on_structure(rid, a, structures, pending):
+                continue
+            hit[owner[k]] = True
+            who[owner[k]].add(rid)
+    pieces, ground = [], []
+    for run in np.split(np.arange(ss.size), np.flatnonzero(np.diff(hit.astype(np.int8)) != 0) + 1):
+        a, b = float(ss[run[0]]), float(ss[run[-1]])
+        if hit[run[0]]:
+            ground.append(((a, b), sorted(set().union(*(who[i] for i in run)))))
+        elif b - a >= RESTORE_MIN_M:
+            pieces.append((a, b))
+    return pieces, ground
 
 
 def _zone(st: Structure, parent: Road, barriers: dict[str, list[Barrier]]) -> tuple[float, float]:

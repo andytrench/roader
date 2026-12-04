@@ -670,6 +670,16 @@ def _parapet_zone(road, extent: StructureExtent, deck_barriers: list[Barrier], b
     return faces["right"], faces["left"]
 
 
+def rule_deck_sides(road, extent: StructureExtent, barriers: list[Barrier], rules: RuleBook) -> tuple[tuple[float, float], tuple[float, float]]:
+    """(parapet outer face, overhang) right and left of the deck the rules would build over ``extent``, no
+    returns measured: its edge stands the overhang past the wider of the pavement and the parapet face, and
+    its pier caps span between its edges (D-140, D-204, D-214)."""
+    deck_barriers = [b for b in barriers if b.s1 >= extent.s_start and b.s0 <= extent.s_end]
+    zone = _parapet_zone(road, extent, deck_barriers, barriers, rules, None)
+    (ov_r, ov_l), _flags = _side_overhangs({}, zone, rules, era_of(None))
+    return (zone[0], ov_r), (zone[1], ov_l)
+
+
 def _side_overhangs(
     measured: dict[str, tuple[float, float]], zone: tuple[float, float], rules: RuleBook, era: str
 ) -> tuple[tuple[float, float], list[str]]:

@@ -768,6 +768,64 @@ def test_d213_restored_run_starts_off_every_deck_at_its_level_and_rides_a_neighb
     assert joint == pytest.approx(on_east.s_end) and run.s_start == pytest.approx(on_east.s_end) and run.s_end == pytest.approx(56.0)
 
 
+def _restored_beside(monkeypatch, gap: float, dz: float = 0.0, from_s: float = 35.0, length: float = 60.0):
+    """The D-185 run of the twin scene's ramp (to s=56), with a road on the ground beside its right
+    pavement edge ``gap`` m off, ``dz`` m below the ramp, over ramp stations ``from_s`` to ``from_s + length``."""
+    import tests.pipeline.twin_scene as scene
+    from roader.rules import RuleBook
+
+    monkeypatch.setattr(scene, "RAMP_SEAM_BEFORE_END", 45.0)
+    monkeypatch.setattr(scene, "RAMP_TURN", -0.3)
+    model = scene.twin_model(ramp=True)
+    west = model.structures[0]
+    ramp = model.roads[-1]
+    half = 3.0
+    x0, y0 = ramp.alignment.offset_point(from_s, -(RAMP_HALF + gap + half))
+    heading = ramp.alignment.evaluate(from_s)[2]
+    z = ramp.profile.z(from_s) - dz
+    g = ramp.profile.grade(from_s)
+    profile = scene.Profile([scene.VerticalElement(0.0, length, z, g, g, scene.TRUTH)])
+    ground = scene._road("ground", x0, y0, heading, length, profile, half, "ramp", "motorway_link")
+    model.roads.append(ground)
+    roads = {r.id: r for r in model.roads}
+    extents = [
+        StructureExtent(west.carried_road, west.s_start, west.s_end, "class17", None, (west.s_start, west.s_end)),
+        StructureExtent(ramp.id, 0.0, 56.0, "class17_only", None, (0.0, 56.0)),
+    ]
+    _kept, shares, _flags = absorb_diverging(extents, model.links, roads)
+    barriers = {r.id: list(r.cross_section.barriers) for r in model.roads}
+    restored: list = []
+    flags = attach_shared(model.structures, shares, roads, barriers, model.crossings, restored, RuleBook.load())
+    return west, ramp, ground, restored, flags
+
+
+def test_d214_restored_run_stays_on_the_ground_beside_a_ground_road_inside_its_deck_reach(monkeypatch):
+    """A ramp restored as its own deck (D-185) beside a ramp on the ground at its level, 0.1-3.5 m apart:
+    the restored overhang, parapet and pier cap stood in the other's pavement (AC-H1, FR-CR-3). Where a road
+    on the ground at its level is closer than the deck's reach, the run is not restored (D-214)."""
+    *_, alone, _f = _restored_beside(monkeypatch, gap=40.0)
+    ((whole, joint),) = alone
+    assert whole.s_end == pytest.approx(56.0) and whole.s_start < 30.0
+
+    # The deck's reach past the pavement: the parapet base (0.45 m) and the 0.05 m the rules put an unmeasured edge past it.
+    _w, ramp, ground, restored, flags = _restored_beside(monkeypatch, gap=0.3)
+    ((run, at),) = restored
+    assert at == pytest.approx(joint) and run.s_start == pytest.approx(whole.s_start)
+    assert run.s_end == pytest.approx(35.0, abs=1.0)  # on the ground from where the other road begins beside it
+    assert any(f.code == "FR-CR-3:beside_ground_road" and f.element_id == ramp.id and ground.id in f.message for f in flags)
+
+    for far in ({"gap": 1.0}, {"gap": 0.3, "dz": 3.0}):  # beyond the deck's reach; below its level
+        *_, kept, _f = _restored_beside(monkeypatch, **far)
+        ((run, _at),) = kept
+        assert run.s_end == pytest.approx(56.0), far
+
+    # Beside it over s=35-45 only: the rest on both sides is restored, the far piece with no open joint.
+    *_, split, _f = _restored_beside(monkeypatch, gap=0.3, length=10.0)
+    (near, a1), (far, a2) = sorted(split, key=lambda x: x[0].s_start)
+    assert a1 == pytest.approx(joint) and near.s_start == pytest.approx(whole.s_start) and near.s_end == pytest.approx(35.0, abs=1.0)
+    assert a2 is None and far.s_start == pytest.approx(45.0, abs=1.0) and far.s_end == pytest.approx(56.0)
+
+
 def test_d185_ramp_leaving_sideways_at_its_run_end_restores_nothing(monkeypatch):
     *_, restored, _flags = _leaving_inside_its_run(monkeypatch, 17.0)
     assert restored == []

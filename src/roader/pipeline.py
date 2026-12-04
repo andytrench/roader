@@ -264,11 +264,12 @@ def run_pipeline(
             finish(f.road)
         # After the decks' barriers and overhangs are final: a shared stretch ends past the deck edge as swept (D-133).
         restored: list = []
-        out.extend(attach_shared(structures, shares, roads, barriers, crossings, restored))
+        out.extend(attach_shared(structures, shares, roads, barriers, crossings, restored, rules))
         for e, joint in restored:
             st = build(e, restored=True)
             if st is not None:
-                out.extend(open_joint(st, joint))
+                if joint is not None:
+                    out.extend(open_joint(st, joint))
                 finish(by_id[e.road_id].road)
         for f in fits:
             f.road.cross_section.barriers = sorted(barriers[f.road.id], key=lambda b: (b.side, b.s0, b.id))
