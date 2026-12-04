@@ -30,6 +30,7 @@ from roader.io.points import PointSet
 from roader.model.provenance import Provenance, Source
 from roader.model.schema import RoadModel, TerrainPatch
 from roader.rules import RuleBook
+from roader.solids.stations import deck_edge
 
 CELL_M = 2.0
 GROUND_CLASS = 2
@@ -340,16 +341,17 @@ def seat_supports(model: RoadModel, rules: RuleBook) -> None:
     for st in model.structures:
         road = model.road(st.carried_road)
         line = Polyline.from_alignment(road.alignment)
-        xs = road.cross_section
         for sp in st.supports:
             if sp.kind == "abutment":
                 near_start = abs(sp.station - st.s_start) <= abs(sp.station - st.s_end)
                 a, b = (st.s_start, st.s_start + sp.cap_width_m) if near_start else (st.s_end - sp.cap_width_m, st.s_end)
             else:
                 a, b = sp.station - 0.5 * sp.cap_width_m, sp.station + 0.5 * sp.cap_width_m
-            half_l = xs.width_left(sp.station) + st.deck.overhang_m + 2.0
-            half_r = xs.width_right(sp.station) + st.deck.overhang_m + 2.0
-            ss, uu, tt = np.meshgrid(np.linspace(a, b, 5), np.arange(-half_r, half_l + 1e-9, 0.5), _fan(sp))
+            along = np.linspace(a, b, 5)
+            # The block spans the deck the solids sweep, a per-station overhang over a rider included (FR-CR-3).
+            half_l = max(deck_edge(road, st, "left", float(s)) for s in along) + 2.0
+            half_r = max(deck_edge(road, st, "right", float(s)) for s in along) + 2.0
+            ss, uu, tt = np.meshgrid(along, np.arange(-half_r, half_l + 1e-9, 0.5), _fan(sp))
             ss, uu = (ss + uu * tt).ravel(), uu.ravel()
             lowest = float(np.min(grid.bilinear(line.offset_point(ss, uu))))
             target = lowest - foot - FOOTING_MARGIN_M

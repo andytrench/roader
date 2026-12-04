@@ -264,6 +264,7 @@ class Share:
     s_seam: float  # seam station on this road
     toward: float  # +1: the road leaves the seam toward increasing s (a diverge), -1: arrives there (a merge)
     run_end: float | None = None  # far end of this road's own structure run dropped for riding the deck (D-133)
+    run: StructureExtent | None = None  # that run, restored past where the road leaves the deck sideways (D-185)
 
 
 def absorb_diverging(
@@ -326,7 +327,8 @@ def absorb_diverging(
         dropped.update(own)
         far = [extents[k].s_end if toward > 0 else extents[k].s_start for k in own]
         run_end = (max(far) if toward > 0 else min(far)) if far else None
-        shares.append(Share(parent, p_seam, child, seam, toward, run_end))
+        run = next((extents[k] for k, f in zip(own, far, strict=True) if f == run_end), None)
+        shares.append(Share(parent, p_seam, child, seam, toward, run_end, run))
     return [e for k, e in enumerate(extents) if k not in dropped], shares, flags
 
 

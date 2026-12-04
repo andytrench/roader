@@ -27,6 +27,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from roader.complete import (
     Completion,
@@ -42,7 +43,7 @@ from roader.complete import (
 from roader.complete.earthwork import CARRY_FLAG
 from roader.complete.junctions import build_junctions
 from roader.conflate.candidates import SheetCandidate, candidate_flag, unmatched_sheets
-from roader.conflate.crossings import CrossingMeasure, find_crossings
+from roader.conflate.crossings import CrossingMeasure, _tag_level, find_crossings
 from roader.conflate.graph import data_extent, select_roads
 from roader.conflate.register import (
     Neighbour,
@@ -78,7 +79,14 @@ from roader.fit.section import barriers_from_evidence
 from roader.io.points import PointSet
 from roader.io.vectors import VectorEdge
 from roader.model.provenance import Provenance, Source
-from roader.model.schema import ELEMENT_FAILED, Flag, Frame, RoadModel, UnitRecord
+from roader.model.schema import (
+    ELEMENT_FAILED,
+    Flag,
+    Frame,
+    RoadModel,
+    Structure,
+    UnitRecord,
+)
 from roader.model.serialize import dumps, loads
 from roader.rules import RuleBook, era_of
 from roader.structures import (
@@ -95,6 +103,7 @@ from roader.structures.infer import (
     _footprint_on,
     abutment_thickness,
     joined_ends,
+    open_joint,
     parapet_floor,
 )
 
@@ -219,7 +228,8 @@ def run_pipeline(
         roads = {f.road.id: f.road for f in fits}
         structures = []
         joined = joined_ends(roads, links)
-        for e in extents:
+
+        def build(e, restored: bool = False) -> Structure | None:
             try:
                 res = infer_structure(e, by_id[e.road_id], crossings, by_id, ev, rules, drops[e.road_id], barriers[e.road_id], hold=hold.get(e.road_id))
                 run = _run_to_unit_edge(e, extents, roads[e.road_id], res.structure.deck.depth_m, drops[e.road_id], joined)
@@ -231,20 +241,36 @@ def run_pipeline(
                     res.flags.append(Flag(RUN_FLAG, res.structure.id, "FR-VC-4", f"deck measured s={was[0]:.1f}-{was[1]:.1f} on {e.road_id} cut short by the unit edge; runs on to s={e.s_start:.1f}-{e.s_end:.1f} (D-199)"))
             except Exception as exc:  # noqa: BLE001 - one structure never aborts the unit (FR-EX-1, D-119)
                 out.append(element_failed(e.road_id, "FR-ST-2", f"no structure for the {e.method} span s={e.s_start:.1f}-{e.s_end:.1f}", exc))
-                continue
+                return None
             if e.method == "rule":
                 res.structure.prov.source = Source.RULE
                 res.structure.prov.rule_id = "clearance.lateral.support"
                 res.structure.prov.confidence = 0.3
             structures.append(res.structure)
             out.extend(res.flags)
+            if restored:
+                _restored_barriers(barriers[e.road_id], res.structure)
             filled = parapet_fill(by_id[e.road_id].road, res.structure, barriers[e.road_id], rules)
             barriers[e.road_id].extend(filled)
+            return res.structure
+
+        def finish(road) -> None:
+            _clip_parapets(barriers[road.id], [st for st in structures if st.carried_road == road.id])
+            _parapets_outside_pavement(road, barriers[road.id])
+
+        for e in extents:
+            build(e)
         for f in fits:
-            _clip_parapets(barriers[f.road.id], [st for st in structures if st.carried_road == f.road.id])
-            _parapets_outside_pavement(f.road, barriers[f.road.id])
+            finish(f.road)
         # After the decks' barriers and overhangs are final: a shared stretch ends past the deck edge as swept (D-133).
-        out.extend(attach_shared(structures, shares, roads, barriers, crossings))
+        restored: list = []
+        out.extend(attach_shared(structures, shares, roads, barriers, crossings, restored, rules))
+        for e, joint in restored:
+            st = build(e, restored=True)
+            if st is not None:
+                if joint is not None:
+                    out.extend(open_joint(st, joint))
+                finish(by_id[e.road_id].road)
         for f in fits:
             f.road.cross_section.barriers = sorted(barriers[f.road.id], key=lambda b: (b.side, b.s0, b.id))
         # A parent and its linked child share their taper boundary, off their decks (FR-XS-1, D-104).
@@ -329,6 +355,9 @@ DECK_CLASS = 17  # ASPRS bridge deck
 DECK_SHARE_FRACTION = 0.5  # share of deck-class returns that makes the shared surface a deck
 DECK_NEAR_M = 15.0
 DECK_LEVEL_M = 1.5  # cells this close to the deck road's surface are its surface
+DECK_RUN_STEP_M = 2.0
+DECK_RUN_RADIUS_M = 2.0  # deck returns this close to a road's centre line, at its height, carry it there
+DECK_RUN_MAX_M = 150.0  # a run this long either way from the crossing is the deck's own road
 
 
 def _streets_off_decks(fits: list[RoadFit], js, ev: Evidence, rules: RuleBook, strip_factor: float) -> tuple[list[RoadFit], list[Flag]]:
@@ -340,58 +369,109 @@ def _streets_off_decks(fits: list[RoadFit], js, ev: Evidence, rules: RuleBook, s
     deck). When the shared surface is a deck (mostly class 17), the street is refit with
     that deck's sheets withheld inside the deck road's footprint; it is then completed
     under the deck from what it does see (FR-OC-1). The deck road keeps its fit.
+
+    D-186: any two roads meeting in plan under 2 m apart with no junction get the same refit.
+    Measured heights that close cannot say which is lower, so the deck's road is named by
+    ``deck_owner``; the other is the lower road and is refit under it.
     """
     crossings, _measures, _flags = find_crossings(fits)
     by_id = {f.road.id: f for f in fits}
     linked = {frozenset((j.child, j.parent)) for j in js}
-    hits: dict[str, list[tuple[str, float]]] = {}
-    for c in crossings:
-        if abs(c.dz_m) >= DECK_SHARE_DZ_M or frozenset((c.upper_road, c.lower_road)) in linked:
-            continue
-        pair = [(by_id[c.upper_road], c.upper_s), (by_id[c.lower_road], c.lower_s)]
-        core = [(f, s) for f, s in pair if f.road.kind != "crossing_street"]
-        street = [f for f, _s in pair if f.road.kind == "crossing_street"]
-        if len(core) == 1 and len(street) == 1:
-            hits.setdefault(street[0].road.id, []).append((core[0][0].road.id, core[0][1]))
-    if not hits:
-        return fits, []
     lay = ev.layers
     centers = lay.center_xy()
     point_cells = lay.point_layer
+
+    def deck_cells(deck_id: str, s_d: float) -> np.ndarray | None:
+        """Cells of the road's own surface (inside its footprint, at its height), when that surface is a deck near ``s_d``."""
+        cf = by_id[deck_id]
+        xs = cf.road.cross_section
+        half = max(max(k.value for k in xs.width_left.knots), max(k.value for k in xs.width_right.knots)) + 2.0
+        cs, cu, ok = cf.line.project(centers, max_dist=half)
+        ok &= np.isfinite(cs)
+        zc = np.full(len(lay.z), np.inf)
+        zc[ok] = np.array([cf.road.surface_z(float(a), float(b)) for a, b in zip(cs[ok], cu[ok], strict=True)])
+        cells = ok & (np.abs(lay.z - zc) <= DECK_LEVEL_M)
+        x, y = cf.road.alignment.offset_point(s_d, 0.0)
+        pts = cells[point_cells] & (np.hypot(ev.xyz[:, 0] - x, ev.xyz[:, 1] - y) <= DECK_NEAR_M)
+        if pts.sum() < 10 or float(np.mean(ev.classification[pts] == DECK_CLASS)) < DECK_SHARE_FRACTION:
+            return None
+        return cells
+
+    deck_xyz = ev.xyz[ev.classification == DECK_CLASS]
+    tree = cKDTree(deck_xyz[:, :2]) if len(deck_xyz) else None
+
+    def deck_run(road_id: str, s0: float) -> float:
+        """Length of the road's own line, through ``s0``, standing on deck returns at its own height."""
+        road = by_id[road_id].road
+        run = 0.0
+        for step in (DECK_RUN_STEP_M, -DECK_RUN_STEP_M):
+            s = s0
+            while 0.0 <= s <= road.length and abs(s - s0) <= DECK_RUN_MAX_M:
+                near = tree.query_ball_point(road.alignment.offset_point(s, 0.0), DECK_RUN_RADIUS_M)
+                if not near or np.min(np.abs(deck_xyz[near, 2] - road.profile.z(s))) > DECK_LEVEL_M:
+                    break
+                s += step
+            run += abs(s - s0)
+        return run
+
+    hits: dict[str, list[tuple[str, np.ndarray]]] = {}
+    for c in sorted(crossings, key=lambda c: c.id):
+        if abs(c.dz_m) >= DECK_SHARE_DZ_M or frozenset((c.upper_road, c.lower_road)) in linked or tree is None:
+            continue
+        # D-186: the other road than the deck's is the lower road and is refit under it (D-144: a street under a viaduct).
+        upper, lower = (c.upper_road, c.upper_s), (c.lower_road, c.lower_s)
+        tu, tl = by_id[c.upper_road].seed.tags_at(c.upper_s), by_id[c.lower_road].seed.tags_at(c.lower_s)
+        owner = deck_owner(tu, tl, run_upper=deck_run(*upper), run_lower=deck_run(*lower))
+        refit, (deck_id, s_d) = (upper[0], lower) if owner == "lower" else (lower[0], upper)
+        cells = deck_cells(deck_id, s_d)
+        if cells is not None:
+            hits.setdefault(refit, []).append((deck_id, cells))
+    if not hits:
+        return fits, []
     flags: list[Flag] = []
     fitted = dict(by_id)
     for sid in sorted(hits):
         mask = np.zeros(len(lay.z), dtype=bool)
-        decks = []
-        for core_id, s_c in sorted(hits[sid]):
-            cf = by_id[core_id]
-            xs = cf.road.cross_section
-            half = max(max(k.value for k in xs.width_left.knots), max(k.value for k in xs.width_right.knots)) + 2.0
-            cs, cu, ok = cf.line.project(centers, max_dist=half)
-            # The deck road's own surface: cells inside its footprint at its height (any sheet).
-            ok &= np.isfinite(cs)
-            zc = np.full(len(lay.z), np.inf)
-            zc[ok] = np.array([cf.road.surface_z(float(a), float(b)) for a, b in zip(cs[ok], cu[ok], strict=True)])
-            cells = ok & (np.abs(lay.z - zc) <= DECK_LEVEL_M)
-            x, y = cf.road.alignment.offset_point(s_c, 0.0)
-            pts = cells[point_cells] & (np.hypot(ev.xyz[:, 0] - x, ev.xyz[:, 1] - y) <= DECK_NEAR_M)
-            if pts.sum() < 10 or float(np.mean(ev.classification[pts] == DECK_CLASS)) < DECK_SHARE_FRACTION:
-                continue
+        for _deck_id, cells in hits[sid]:
             mask |= cells
-            decks.append(cf.road.name)
-        if not mask.any():
-            continue
+        decks = sorted({by_id[d].road.name for d, _cells in hits[sid]})
         old = fitted[sid]
         masked = dataclasses.replace(ev, layer_label=np.where(mask, 3, ev.layer_label), layer_prob=np.where(mask, 0.0, ev.layer_prob))
         neighbours = [Neighbour(o.seed.line, least_half_width(o.seed, rules)) for o in fits if o.road.id != sid]
         try:
-            new = fit_road(old.seed, masked, rules, strip_factor=strip_factor, anchors=child_anchors(old.seed, js, fitted), neighbours=neighbours)
+            new = _refit_below(old, masked, rules, strip_factor=strip_factor, anchors=child_anchors(old.seed, js, fitted), neighbours=neighbours)
         except Exception as exc:  # noqa: BLE001 - keep the first fit, flagged (FR-EX-1, D-119)
             flags.append(element_failed(sid, "FR-VC-2", f"refit below the deck of {', '.join(decks)} failed; first fit kept", exc))
+            continue
+        # D-186: the refit is kept only where it parts the roads: at grade or clear by the structure depth, not still at one level.
+        again, _m, _f = find_crossings([new, *(by_id[d] for d in sorted({d for d, _c in hits[sid]}))])
+        close = [c for c in again if sid in (c.upper_road, c.lower_road) and abs(c.dz_m) < DECK_SHARE_DZ_M]
+        if close:
+            flags.append(Flag(
+                "FR-VC-2:off_deck_not_kept", sid, "FR-VC-2",
+                f"refit below the deck of {', '.join(decks)} still meets it {abs(close[0].dz_m):.2f} m apart; first fit kept",
+            ))
             continue
         fitted[sid] = new
         flags.append(Flag("FR-VC-2:off_deck", sid, "FR-VC-2", f"{old.road.name} met {', '.join(decks)} at deck level with no junction; refit with that deck's surface withheld"))
     return [fitted[f.road.id] for f in fits], flags
+
+
+def _refit_below(old: RoadFit, masked: Evidence, rules: RuleBook, **kw) -> RoadFit:
+    """The road refit from its own seed with a deck's surface withheld (D-144, D-186)."""
+    return fit_road(old.seed, masked, rules, **kw)
+
+
+def deck_owner(tags_upper: dict[str, str], tags_lower: dict[str, str], *, run_upper: float, run_lower: float) -> str:
+    """Whose deck two roads met on, under 2 m apart (D-186): "upper" or "lower" as measured.
+
+    The map's levels at the crossing (layer, bridge; FR-CR-2) when they differ; else the road
+    whose own line runs on deck returns the longer way through it; equal, the upper road.
+    """
+    lu, ll = _tag_level(tags_upper), _tag_level(tags_lower)
+    if lu != ll:
+        return "upper" if lu > ll else "lower"
+    return "lower" if run_lower > run_upper else "upper"
 
 
 def element_failed(element_id: str, req: str, what: str, exc: BaseException) -> Flag:
@@ -583,6 +663,16 @@ def _clip_parapets(barriers, structures) -> None:
                 if abs(b.s1 - st.s_end) < 2.0:
                     b.s1 = st.s_end
                 break
+
+
+def _restored_barriers(barriers, structure) -> None:
+    """D-185: barriers measured on a run restored as a deck stand on it, so they are its parapets,
+    as when measured on a deck (midpoint within 2 m of the span; curbs stay curbs)."""
+    for b in barriers:
+        if b.kind in ("parapet", "curb") or not structure.s_start - 2.0 <= 0.5 * (b.s0 + b.s1) <= structure.s_end + 2.0:
+            continue
+        b.kind = "parapet"
+        b.prov.flags.append("FR-CR-3:parapet_on_restored_deck")
 
 
 def _parapets_outside_pavement(road, barriers) -> None:

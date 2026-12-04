@@ -9,7 +9,7 @@ Public API:
     infer_structure(extent, upper_fit, crossings, fits, evidence, rules, drop, barriers) -> StructureResult
     parapet_fill(road, structure, existing_barriers, rules) -> list[Barrier]
     twin_joints(structures, roads, crossings, links) -> list[Flag]
-    attach_shared(structures, shares, roads, barriers, crossings) -> list[Flag]
+    attach_shared(structures, shares, roads, barriers, crossings, restored=None) -> list[Flag]
     open_ends(structures, roads, links) -> list[Flag]
     spui_decks(structures, roads, crossings) -> list[Flag]
     refit_straddles(structures, fits, rules) -> list[Flag]

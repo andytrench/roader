@@ -73,6 +73,9 @@ PIER_JOIN_M = 1.0  # returns this close along the support line belong to one pie
 PIER_MAX_LENGTH_M = 3.0  # longer runs are a wall, a fascia or a hedge
 PIER_EDGE_PAD_M = 0.5  # oblique returns just outside the deck edge
 PIER_SNAP_M = 2.0  # an observed pier moves at most this far to clear the lower pavements
+BESIDE_BELOW_M = 2.0  # a road this far below the deck passes under it; nearer, it rides beside it (D-194)
+BESIDE_STEP_M = 1.0
+ALONG_MAX_DEG = 35.0  # a road this close in direction to the deck over a span runs along beneath it (D-197)
 LOWER_PAD_M = 0.5
 # D-197 straddle bents: a road at least this far below the deck, within 35 degrees of it over a span, runs beneath it.
 STRADDLE_BELOW_M = 2.0
@@ -388,6 +391,47 @@ def _lowers_near(road: Road, fits: dict[str, RoadFit], extent, rules: RuleBook) 
     return out, samples
 
 
+def beside_footprints(
+    upper: RoadFit, others: list[RoadFit], s0: float, s1: float, clearance: float, t: float, across: tuple[float, float], *, along_m: float
+) -> list[tuple[float, float]]:
+    """D-194: support-line stations (``s - t u``, D-025) of the deck over [s0, s1] that stand on another road's
+    pavement plus ``clearance``, for each road crossing under the deck within ``across`` at least
+    ``BESIDE_BELOW_M`` below it, whether or not a crossing names it.
+
+    A road running along beneath the deck, within ``ALONG_MAX_DEG`` of it over ``along_m`` (a span),
+    is left out: piers there are straddle bents (D-197)."""
+    reach = max(-across[0], across[1])
+    edge = np.vstack([upper.line.offset_point(np.linspace(s0, s1, max(2, math.ceil((s1 - s0) / BESIDE_STEP_M) + 1)), u) for u in across])
+    lo, hi = edge.min(axis=0), edge.max(axis=0)
+    out = []
+    for f in others:
+        road, line = f.road, f.line
+        xs = road.cross_section
+        widest = max(max(k.value for k in xs.width_left.knots), max(k.value for k in xs.width_right.knots)) + clearance
+        s = np.arange(0.0, road.length + 1e-9, BESIDE_STEP_M)
+        c = line.point(s)
+        s = s[np.all((c >= lo - widest - BESIDE_STEP_M) & (c <= hi + widest + BESIDE_STEP_M), axis=1)]
+        if s.size == 0:
+            continue
+        n = 2 * math.ceil(widest / BESIDE_STEP_M) + 1
+        frac = np.linspace(-1.0, 1.0, n)
+        wl, wr = _pw(xs.width_left, s) + clearance, _pw(xs.width_right, s) + clearance
+        u = np.where(frac[None, :] < 0.0, frac[None, :] * wr[:, None], frac[None, :] * wl[:, None])
+        S = np.repeat(s, n)
+        ps, pv, ok = upper.line.project(line.offset_point(S, u.ravel()), max_dist=reach + BESIDE_STEP_M)
+        sup = ps - t * pv
+        under = ok & (pv >= across[0]) & (pv <= across[1]) & (sup >= s0) & (sup <= s1)
+        under &= _profile_z(upper.road.profile, ps) - _profile_z(road.profile, S) >= BESIDE_BELOW_M
+        if not under.any():
+            continue
+        rows = under.reshape(-1, n).any(axis=1)
+        dh = np.abs(np.remainder(line.heading(s[rows]) - upper.line.heading(upper.line.project(line.point(s[rows]))[0]) + 0.5 * np.pi, np.pi) - 0.5 * np.pi)
+        if np.count_nonzero(dh <= math.radians(ALONG_MAX_DEG)) * BESIDE_STEP_M >= along_m:
+            continue
+        out.append((float(sup[under].min()), float(sup[under].max())))
+    return out
+
+
 def _overhang(upper: RoadFit, ev: Evidence, s0: float, s1: float) -> dict[str, tuple[float, float]]:
     """Per side measured: (median outer extent of deck-level returns beyond the pavement edge, median pavement width)."""
     road = upper.road
@@ -626,6 +670,16 @@ def _parapet_zone(road, extent: StructureExtent, deck_barriers: list[Barrier], b
     return faces["right"], faces["left"]
 
 
+def rule_deck_sides(road, extent: StructureExtent, barriers: list[Barrier], rules: RuleBook) -> tuple[tuple[float, float], tuple[float, float]]:
+    """(parapet outer face, overhang) right and left of the deck the rules would build over ``extent``, no
+    returns measured: its edge stands the overhang past the wider of the pavement and the parapet face, and
+    its pier caps span between its edges (D-140, D-204, D-214)."""
+    deck_barriers = [b for b in barriers if b.s1 >= extent.s_start and b.s0 <= extent.s_end]
+    zone = _parapet_zone(road, extent, deck_barriers, barriers, rules, None)
+    (ov_r, ov_l), _flags = _side_overhangs({}, zone, rules, era_of(None))
+    return (zone[0], ov_r), (zone[1], ov_l)
+
+
 def _side_overhangs(
     measured: dict[str, tuple[float, float]], zone: tuple[float, float], rules: RuleBook, era: str
 ) -> tuple[tuple[float, float], list[str]]:
@@ -693,7 +747,12 @@ def infer_structure(
     seen = _pier_returns(upper, ev, extent, reach, [(fits[c.lower_road], fits[c.lower_road].road.profile.z(c.lower_s)) for c in on], capped(t, hold, mid))
     need = col_w / max(math.cos(skew), 0.2) + 0.5
     across = (-edge_r, edge_l)
-    pavements = _merged([_footprint_on(upper, fits[c.lower_road], c, 0.0, t=capped(t, hold, c.upper_s), across=across) for c in on])
+    # D-194: every other road under or beside the deck keeps its piers off its pavement and clear zone too.
+    crossed = {c.lower_road for c in on}
+    others = [f for rid, f in sorted(fits.items()) if rid != road.id and rid not in crossed]
+    span, _ = rules.fill("structure.even_span", era=era)
+    beside = beside_footprints(upper, others, extent.s_start, extent.s_end, 0.0, capped(t, hold, mid), across, along_m=span)
+    pavements = _merged([*(_footprint_on(upper, fits[c.lower_road], c, 0.0, t=capped(t, hold, c.upper_s), across=across) for c in on), *beside])
     observed: dict[float, tuple[ObservedPier, float]] = {}
     for p in seen:
         at = clear_of_lanes(p.station, pavements, need)
@@ -701,7 +760,10 @@ def infer_structure(
             flags.append(Flag("FR-ST-3:observed_over_lane", sid, "FR-ST-3", f"{p.n_returns} pier-like returns at s={p.station:.1f} stand on a lower pavement with no clear place within {PIER_SNAP_M} m; not used"))
             continue
         observed[at] = (p, at - p.station)
-    zones = _merged([_footprint_on(upper, fits[c.lower_road], c, lateral, t=capped(t, hold, c.upper_s), across=across) for c in on])
+    beside_zones = beside_footprints(upper, others, extent.s_start, extent.s_end, lateral, capped(t, hold, mid), across, along_m=span)
+    if beside_zones:
+        flags.append(Flag("FR-ST-3:clear_of_roads_beside", sid, "FR-ST-3", f"piers kept off {len(beside_zones)} road(s) crossing under the deck with no crossing named"))
+    zones = _merged([*(_footprint_on(upper, fits[c.lower_road], c, lateral, t=capped(t, hold, c.upper_s), across=across) for c in on), *beside_zones])
     piers = sorted(observed)
     inner = (extent.s_start + PIER_END_CLEAR_M, extent.s_end - PIER_END_CLEAR_M)
     for (a0, a1), (b0, b1) in itertools.pairwise(zones):
@@ -875,6 +937,16 @@ def open_ends(structures: list[Structure], roads: dict[str, Road], links: list[L
         ends = ", ".join(f"s={s:.1f}" for s in open_at)
         flags.append(Flag("FR-ST-3:open_end", st.id, "FR-ST-3", f"deck cut by the unit boundary at {ends} of {road.id}; abutment {', '.join(sp.id for sp in drop)} left out"))
     return flags
+
+
+def open_joint(st: Structure, s: float) -> list[Flag]:
+    """D-185: a run restored where its road leaves a parent deck sideways starts at an open joint
+    there, elevated beside that deck; it has no abutment at ``s`` (as at an open end, D-167)."""
+    drop = [sp for sp in st.supports if sp.kind == "abutment" and abs(sp.station - s) <= OPEN_END_M]
+    if not drop:
+        return []
+    st.supports = [sp for sp in st.supports if sp not in drop]
+    return [Flag("FR-CR-3:open_joint", st.id, "FR-CR-3", f"open joint off the parent deck at s={s:.1f}; abutment {', '.join(sp.id for sp in drop)} left out")]
 
 
 def continued_joints(structures: list[Structure], roads: dict[str, Road], links: list[Link]) -> list[Flag]:
